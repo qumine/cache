@@ -1,0 +1,10 @@
+apiVersion: v2
+name: qumine-cache
+description: One checked copy of public game files for all Minecraft servers of a cluster
+home: https://github.com/qumine/cache
+sources:
+  - https://github.com/qumine/cache
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.35.0-0"

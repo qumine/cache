@@ -1,0 +1,226 @@
+{{- /* Not empty for an IPv6 range in 2000::/3: eight groups, or fewer with one "::". */}}
+{{- define "qumine-cache.isGlobalIPv6Range" -}}
+{{- $parts := splitList "/" (lower .) }}
+{{- if and (eq (len $parts) 2) (regexMatch "^([4-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$" (last $parts)) (regexMatch "^[23][0-9a-f]{3}:" (first $parts)) }}
+{{- $halves := splitList "::" (first $parts) }}
+{{- $groups := 0 }}
+{{- $valid := le (len $halves) 2 }}
+{{- range $half := $halves }}
+{{- if $half }}
+{{- range $group := splitList ":" $half }}
+{{- $groups = add1 $groups }}
+{{- if not (regexMatch "^[0-9a-f]{1,4}$" $group) }}{{ $valid = false }}{{ end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and $valid (or (and (eq (len $halves) 1) (eq (int $groups) 8)) (and (eq (len $halves) 2) (lt (int $groups) 8))) }}yes{{ end }}
+{{- end }}
+{{- end -}}
+{{- $metrics := int .Values.metrics.port }}
+{{- if or (not (regexMatch "^(0|[1-9][0-9]{0,4})$" (toString .Values.metrics.port))) (gt $metrics 65535) (and (ne $metrics 0) (lt $metrics 1024)) (eq $metrics 8090) }}
+{{- fail "metrics.port must be 0 or a free port from 1024 to 65535" }}
+{{- end }}
+{{- if not (and (has .Values.logging.level (list "debug" "info" "warn" "error")) (has .Values.logging.format (list "json" "text"))) }}
+{{- fail "logging requires level debug, info, warn or error and format json or text" }}
+{{- end }}
+{{- /* A selector without a condition selects everything. */}}
+{{- range $what, $selector := dict "clients.namespaceSelector" .Values.clients.namespaceSelector "egress.dns.namespaceSelector" .Values.egress.dns.namespaceSelector "egress.dns.podSelector" .Values.egress.dns.podSelector }}
+{{- if not (and (kindIs "map" $selector) (or $selector.matchLabels $selector.matchExpressions)) }}
+{{- fail (printf "%s needs a label or an expression: an empty selector selects everything" $what) }}
+{{- end }}
+{{- end }}
+{{- $dns := .Values.egress.dns.port }}
+{{- if or (not (regexMatch "^[1-9][0-9]{0,4}$" (toString $dns))) (gt (int $dns) 65535) }}
+{{- fail "egress.dns.port must be a port from 1 to 65535" }}
+{{- end }}
+{{- $deny4 := list "0.0.0.0/8" "10.0.0.0/8" "100.64.0.0/10" "127.0.0.0/8" "169.254.0.0/16" "172.16.0.0/12" "192.168.0.0/16" "224.0.0.0/4" "240.0.0.0/4" }}
+{{- $deny6 := list "2001:db8::/32" }}
+{{- $v4 := "^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/(3[0-2]|[12][0-9]|[1-9])$" }}
+{{- range .Values.egress.deny }}
+{{- if regexMatch $v4 (toString .) }}{{ $deny4 = append $deny4 . }}
+{{- else if include "qumine-cache.isGlobalIPv6Range" (toString .) }}{{ $deny6 = append $deny6 . }}
+{{- else }}{{ fail (printf "egress.deny: %v isn't an IPv4 range such as 203.0.113.0/24, or an IPv6 range of 2000::/3 such as 2001:db8:1::/48. All other addresses are out of reach already" .) }}
+{{- end }}
+{{- end }}
+{{- $name := .Release.Name }}
+{{- $config := toYaml .Values.config }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+data:
+  config.yaml: |
+    {{- $config | nindent 4 }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.storage.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.size | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: qumine-cache
+    app.kubernetes.io/instance: {{ $name }}
+  ports:
+  - name: http
+    port: 8090
+    targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: qumine-cache
+      app.kubernetes.io/instance: {{ $name }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - namespaceSelector: {{ toYaml .Values.clients.namespaceSelector | nindent 8 }}
+      podSelector: {{ toYaml .Values.clients.podSelector | nindent 8 }}
+    ports:
+    - {protocol: TCP, port: 8090}
+  {{- if $metrics }}
+  - from:
+    - namespaceSelector:
+        matchLabels: {{ required "metrics.namespaceLabels must select collector namespaces" .Values.metrics.namespaceLabels | toYaml | nindent 10 }}
+      podSelector:
+        matchLabels: {{ required "metrics.podLabels must select collector pods" .Values.metrics.podLabels | toYaml | nindent 10 }}
+    ports:
+    - {protocol: TCP, port: {{ $metrics }}}
+  {{- end }}
+  egress:
+  - to:
+    - namespaceSelector: {{ toYaml .Values.egress.dns.namespaceSelector | nindent 8 }}
+      podSelector: {{ toYaml .Values.egress.dns.podSelector | nindent 8 }}
+    ports:
+    - {protocol: UDP, port: {{ int $dns }}}
+    - {protocol: TCP, port: {{ int $dns }}}
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except: {{ toYaml (uniq $deny4) | nindent 10 }}
+    - ipBlock:
+        # Global unicast. Every private and local range is outside it.
+        cidr: 2000::/3
+        except: {{ toYaml (uniq $deny6) | nindent 10 }}
+    ports:
+    - {protocol: TCP, port: 443}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: qumine-cache
+    app.kubernetes.io/instance: {{ $name }}
+spec:
+  # The disk belongs to one process. Clients go on without the cache while it
+  # restarts.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: qumine-cache
+      app.kubernetes.io/instance: {{ $name }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ sha256sum $config }}
+        {{- with .Values.podAnnotations }}{{ toYaml . | nindent 8 }}{{ end }}
+      labels:
+        app.kubernetes.io/name: qumine-cache
+        app.kubernetes.io/instance: {{ $name }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: cache
+        image: "{{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        args:
+        - --listen=:8090
+        - --metrics-bind-address={{ if $metrics }}:{{ end }}{{ $metrics }}
+        - --dir=/cache/files
+        - --config=/etc/qumine-cache/config.yaml
+        {{- range .Values.extraArgs }}
+        - {{ . | quote }}
+        {{- end }}
+        env:
+        - name: QUMINE_LOG_FORMAT
+          value: {{ .Values.logging.format | quote }}
+        - name: QUMINE_LOG_LEVEL
+          value: {{ .Values.logging.level | quote }}
+        ports:
+        - {name: http, containerPort: 8090}
+        {{- if $metrics }}
+        - {name: metrics, containerPort: {{ $metrics }}}
+        {{- end }}
+        # Reading the list of a full disk can take a while.
+        startupProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 2
+          failureThreshold: 150
+        readinessProbe:
+          httpGet: {path: /healthz, port: http}
+        livenessProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 20
+          failureThreshold: 6
+        resources: {{ toYaml .Values.resources | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - {name: files, mountPath: /cache}
+        - {name: config, mountPath: /etc/qumine-cache, readOnly: true}
+      volumes:
+      - name: files
+        persistentVolumeClaim:
+          claimName: {{ $name }}
+      - name: config
+        configMap:
+          name: {{ $name }}
