@@ -1,0 +1,19 @@
+name: Feature or source
+description: Suggest a feature, or a site the cache should know.
+labels:
+- enhancement
+title: '[Feature] '
+body:
+- type: textarea
+  id: task
+  attributes:
+    label: What do you want to get done?
+    description: For a source, name the site, an example address, the checksums it publishes and a link to its terms.
+  validations:
+    required: true
+- type: textarea
+  id: alternatives
+  attributes:
+    label: What do you do today?
+  validations:
+    required: false

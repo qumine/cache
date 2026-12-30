@@ -1,0 +1,103 @@
+# The sources the cache knows. A configuration file can switch them on and off,
+# replace them by name and add others. See docs/sources.md.
+#
+# A source that is off needs somebody to read its terms first: whoever runs the
+# cache decides whether they may keep these files and hand them to their servers.
+pools:
+  software: {size: 14Gi}
+  tools: {size: 2Gi, idle: 90d}
+
+sources:
+# Mojang's EULA (https://www.minecraft.net/eula) forbids distributing the game's
+# files. Check that it allows what you do before you switch this on.
+- name: mojang
+  off: true
+  urls:
+  - https://piston-data.mojang.com/v1/objects/
+  - https://launcher.mojang.com/v1/objects/
+  files: [server.jar, minecraft_server.*.jar, log4j2_*.xml]
+  digests: [sha1, sha256]
+  sha1InPath: true
+  pool: software
+  maxFile: 256Mi
+# Bedrock Dedicated Server is under the same EULA.
+- name: bedrock
+  off: true
+  urls: [https://www.minecraft.net/bedrockdedicatedserver/bin-linux/]
+  files: [bedrock-server-*.zip]
+  digests: [sha256]
+  # The site answers no other client.
+  userAgent: Minecraft Server
+  pool: software
+  maxFile: 512Mi
+# Forge's licence excludes data of the Mod Coder Pack from redistribution. Check
+# the installers you need before you switch this on.
+- name: forge
+  off: true
+  urls: [https://maven.minecraftforge.net/net/minecraftforge/forge/]
+  files: ["*-installer.jar"]
+  digests: [sha256, sha1]
+  pool: software
+  maxFile: 64Mi
+- name: papermc
+  urls: [https://fill-data.papermc.io/v1/objects/]
+  files: ["*.jar"]
+  digests: [sha256]
+  pool: software
+  maxFile: 256Mi
+- name: purpur
+  urls: [https://api.purpurmc.org/v2/purpur/]
+  files: [download]
+  digests: [sha256]
+  pool: software
+  maxFile: 256Mi
+- name: leaf
+  urls: [https://dl-data.leafmc.one/leaf/]
+  files: ["*.jar"]
+  digests: [sha256]
+  pool: software
+  maxFile: 256Mi
+- name: fabric
+  urls: [https://maven.fabricmc.net/]
+  files: ["*.jar"]
+  digests: [sha256, sha1]
+  pool: software
+  maxFile: 64Mi
+- name: quilt
+  urls: [https://maven.quiltmc.org/repository/release/]
+  files: ["*.jar"]
+  digests: [sha256, sha1]
+  pool: software
+  maxFile: 64Mi
+- name: neoforge
+  urls: [https://maven.neoforged.net/releases/net/neoforged/]
+  files: ["*.jar"]
+  digests: [sha256, sha1]
+  pool: software
+  maxFile: 64Mi
+- name: pumpkin
+  urls: [https://github.com/Pumpkin-MC/Pumpkin/releases/download/]
+  redirects: [release-assets.githubusercontent.com]
+  digests: [sha256]
+  pool: software
+  maxFile: 512Mi
+- name: geyser
+  urls: [https://download.geysermc.org/v2/projects/]
+  files: [standalone, spigot]
+  digests: [sha256]
+  pool: tools
+  maxFile: 128Mi
+- name: bluemap
+  urls: [https://github.com/BlueMap-Minecraft/BlueMap/releases/download/]
+  redirects: [release-assets.githubusercontent.com]
+  files: ["*.jar"]
+  digests: [sha256]
+  pool: tools
+  maxFile: 64Mi
+- name: lwjgl3ify
+  urls: [https://github.com/GTNewHorizons/lwjgl3ify/releases/download/]
+  redirects: [release-assets.githubusercontent.com]
+  files: ["*-forgePatches.jar"]
+  digests: [sha256]
+  pool: tools
+  maxFile: 32Mi
