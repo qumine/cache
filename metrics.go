@@ -50,7 +50,7 @@ func NewMetrics(s *store.Store) *Metrics {
 		fetched:    counter("fetched_bytes_total", "Bytes downloaded from sites, of files that weren't kept too.", "source"),
 		fetches:    counter("fetches_total", "Tries to download a file, by result: ok, mismatch, not_found, refused, too_large, no_room, busy or unavailable.", "source", "result"),
 		mismatches: counter("mismatches_total", "Files that didn't match the expected checksum. Confirmed ones are the site's fault, others may be a wrong request.", "source", "confirmed"),
-		evictions:  counter("evictions_total", "Files deleted, by reason: room, idle or damaged.", "pool", "reason"),
+		evictions:  counter("evictions_total", "Files deleted, by reason: room, idle, damaged or replaced.", "pool", "reason"),
 		wanted:     counter("evictions_recently_used_total", "Files deleted for lack of room within three days of their last use. If it rises, the pool is too small.", "pool"),
 		usage:      &usage{s},
 		doubted:    map[store.Key]*doubt{},

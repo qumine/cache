@@ -25,15 +25,19 @@ import (
 // version is set when a release is built.
 var version = "dev"
 
+// perFile is a block of the disk for the end of a file, and one for its
+// description.
+const perFile = 8 << 10
+
 type options struct {
 	listen, metrics, dir, config string
-	keepFree                     source.Size
+	keepFree, room               source.Size
 	perDay, clientPerDay         source.Size
 	limits                       cache.Limits
 }
 
 func main() {
-	o := options{keepFree: 1 << 30, limits: cache.DefaultLimits}
+	o := options{keepFree: 1 << 30, room: 3 << 30, limits: cache.DefaultLimits}
 	o.perDay, o.clientPerDay = source.Size(o.limits.BytesPerDay), source.Size(o.limits.ClientBytesPerDay)
 	fs := flag.NewFlagSet("cache", flag.ExitOnError)
 	fs.StringVar(&o.listen, "listen", "127.0.0.1:8090", "`address` to answer on, inside a private network only")
@@ -41,6 +45,7 @@ func main() {
 	fs.StringVar(&o.dir, "dir", "/cache", "`directory` for the files, which nothing else uses")
 	fs.StringVar(&o.config, "config", "", "configuration `file` that changes the built-in sources")
 	size(fs, &o.keepFree, "keep-free", "how much of the disk stays free")
+	size(fs, &o.room, "download-room", "how much more of the disk is for downloads that run")
 	size(fs, &o.perDay, "bytes-per-day", "the most to download in a day (0 for no limit)")
 	size(fs, &o.clientPerDay, "client-bytes-per-day", "the most to download in a day for one client address (0 for no limit)")
 	fs.IntVar(&o.limits.Downloads, "downloads", o.limits.Downloads, "downloads that run at once (0 for no limit)")
@@ -62,6 +67,9 @@ func main() {
 		os.Exit(2)
 	}
 	table, err := load(o.config)
+	if err == nil {
+		err = o.limits.Check()
+	}
 	if err != nil {
 		log.Error("invalid configuration", "err", err)
 		os.Exit(2)
@@ -105,10 +113,11 @@ func serve(ctx context.Context, log *slog.Logger, o options, table *source.Table
 	// The store reports to the metrics, which read the store.
 	var metrics *cache.Metrics
 	files, err := store.Open(store.Config{
-		Dir: o.dir, Pools: pools, KeepFree: int64(o.keepFree),
-		Pool: func(k store.Key) (string, bool) {
+		Dir: o.dir, Pools: pools, KeepFree: int64(o.keepFree), Drafts: int64(o.room),
+		PerFile: perFile,
+		Pool: func(k store.Key, size int64) (string, bool) {
 			s := table.Source(k.Source)
-			if s == nil || s.Off || table.Blocked(k.Digest) || !s.Has(k.Address) || s.Accepts(k.Address, k.Digest) != nil {
+			if s == nil || s.Off || size > int64(s.MaxFile) || table.Blocked(k.Digest) || !s.Has(k.Address) || s.Accepts(k.Address, k.Digest) != nil {
 				return "", false
 			}
 			return s.Pool, true

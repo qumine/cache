@@ -17,6 +17,10 @@ var retryAfter = []time.Duration{time.Second, 3 * time.Second}
 
 // fill downloads the file into the store.
 func (c *Cache) fill(ctx context.Context, s *source.Source, key store.Key, spend func(int64) error) error {
+	// Another download of the file can have ended since the request looked.
+	if r, err := c.store.Get(key); err == nil {
+		return r.Close()
+	}
 	var err error
 	for try := 0; ; try++ {
 		var n int64
@@ -63,7 +67,8 @@ func final(err error) bool {
 }
 
 func (c *Cache) try(ctx context.Context, s *source.Source, key store.Key, spend func(int64) error) (int64, error) {
-	body, size, err := c.upstream.Open(ctx, s, key.Address)
+	var read int64
+	body, size, err := c.upstream.Open(ctx, s, key.Address, func(n int64) error { read += n; return spend(n) })
 	if err != nil {
 		return 0, err
 	}
@@ -76,23 +81,8 @@ func (c *Cache) try(ctx context.Context, s *source.Source, key store.Key, spend 
 		return 0, err
 	}
 	defer draft.Abort()
-	n, err := io.Copy(meter{draft, spend}, body)
-	if err != nil {
-		return n, err
+	if _, err := io.Copy(draft, body); err != nil {
+		return read, err
 	}
-	return n, draft.Commit()
-}
-
-// meter spends the bytes that pass through it.
-type meter struct {
-	io.Writer
-	spend func(int64) error
-}
-
-func (m meter) Write(p []byte) (int, error) {
-	n, err := m.Writer.Write(p)
-	if err == nil {
-		err = m.spend(int64(n))
-	}
-	return n, err
+	return read, draft.Commit()
 }

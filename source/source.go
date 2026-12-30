@@ -146,6 +146,9 @@ func read(data []byte) (file, error) {
 	if err := d.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
 		return f, err
 	}
+	if err := d.Decode(new(file)); !errors.Is(err, io.EOF) {
+		return f, errors.New("the configuration is more than one document")
+	}
 	return f, nil
 }
 

@@ -23,7 +23,7 @@ func key(content string) Key {
 func open(t *testing.T, dir string, size int64, change func(*Config)) *Store {
 	t.Helper()
 	cfg := Config{Dir: dir, Pools: map[string]Pool{"a": {Size: size}, "b": {Size: size, Idle: time.Hour}},
-		Pool: func(Key) (string, bool) { return "a", true }, Free: func() (int64, error) { return 1 << 30, nil }}
+		Pool: func(Key, int64) (string, bool) { return "a", true }, Free: func() (int64, error) { return 1 << 30, nil }}
 	if change != nil {
 		change(&cfg)
 	}
@@ -76,7 +76,7 @@ func files(t *testing.T, dir string) int {
 func TestRestart(t *testing.T) {
 	dir := t.TempDir()
 	s := open(t, dir, 100, nil)
-	for _, c := range []string{"kept", "damaged", "shorter", "forbidden", "undescribed"} {
+	for _, c := range []string{"kept", "damaged", "shorter", "forbidden", "undescribed", "too large now"} {
 		if err := put(s, "a", c); err != nil {
 			t.Fatal(err)
 		}
@@ -92,9 +92,9 @@ func TestRestart(t *testing.T) {
 	write(key("unfinished").id()+partSuffix, "unf")
 	write("lost+found", "not ours")
 	s = open(t, dir, 100, func(c *Config) {
-		c.Pool = func(k Key) (string, bool) { return "a", k != key("forbidden") }
+		c.Pool = func(k Key, size int64) (string, bool) { return "a", k != key("forbidden") && size <= 9 }
 	})
-	for content, want := range map[string]bool{"kept": true, "damaged": false, "shorter": false, "forbidden": false, "undescribed": false} {
+	for content, want := range map[string]bool{"kept": true, "damaged": false, "shorter": false, "forbidden": false, "undescribed": false, "too large now": false} {
 		if got := get(t, s, content); got != want {
 			t.Errorf("%s is there: %v, want %v", content, got, want)
 		}
@@ -114,7 +114,7 @@ func TestRestart(t *testing.T) {
 
 func TestWrongBytesAreNotKept(t *testing.T) {
 	dir := t.TempDir()
-	s := open(t, dir, 100, nil)
+	s := open(t, dir, 5, nil)
 	d, err := s.Create(key("right"), "a", 5)
 	if err != nil {
 		t.Fatal(err)
@@ -126,6 +126,17 @@ func TestWrongBytesAreNotKept(t *testing.T) {
 	if get(t, s, "right") || files(t, dir) != 0 {
 		t.Error("wrong bytes are kept")
 	}
+	// Nor do they push out a file that is right.
+	if err := put(s, "a", "good!"); err != nil {
+		t.Fatal(err)
+	}
+	if d, err = s.Create(key("right"), "a", 5); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(d, "wrong")
+	if err := d.Commit(); !errors.Is(err, ErrMismatch) || !get(t, s, "good!") {
+		t.Errorf("wrong bytes pushed out a good file: %v", err)
+	}
 	d, err = s.Create(key("right"), "a", 5)
 	if err != nil {
 		t.Fatal(err)
@@ -134,8 +145,8 @@ func TestWrongBytesAreNotKept(t *testing.T) {
 		t.Error("a file may be larger than its room")
 	}
 	d.Abort()
-	if u := s.pools["a"]; u.used != 0 || u.reserved != 0 {
-		t.Errorf("the pool still counts %+v", u)
+	if used := s.pools["a"].used; used != 5 || s.reserved != 0 {
+		t.Errorf("it still counts %d used, %d reserved", used, s.reserved)
 	}
 }
 
@@ -174,6 +185,9 @@ func TestRoom(t *testing.T) {
 		if err := put(s, "a", "44444444"); !errors.Is(err, ErrNoRoom) {
 			t.Errorf("a file that is read made room: %v", err)
 		}
+		if !get(t, s, "3333") {
+			t.Error("a file went although that wasn't enough")
+		}
 		reading.Close()
 		if err := put(s, "a", "44444444"); err != nil {
 			t.Error(err)
@@ -192,11 +206,12 @@ func TestRoom(t *testing.T) {
 	})
 }
 
-// The real disk can be fuller than the pools say.
+// The real disk can be fuller than the pools say. Then files go, but never for
+// one that isn't checked yet.
 func TestDiskIsFull(t *testing.T) {
 	free := int64(100)
 	s := open(t, t.TempDir(), 1000, func(c *Config) {
-		c.KeepFree, c.Free = 50, func() (int64, error) { return free, nil }
+		c.KeepFree, c.Drafts, c.Free = 50, 20, func() (int64, error) { return free, nil }
 	})
 	first, err := s.Create(key("first"), "a", 40)
 	if err != nil {
@@ -206,9 +221,19 @@ func TestDiskIsFull(t *testing.T) {
 		t.Errorf("the disk was promised twice: %v", err)
 	}
 	first.Abort()
-	free = 10
-	if err := put(s, "a", "x"); !errors.Is(err, ErrNoRoom) {
+	if err := put(s, "a", "kept"); err != nil {
+		t.Fatal(err)
+	}
+	free = 51
+	if err := put(s, "a", "xx"); !errors.Is(err, ErrNoRoom) {
 		t.Errorf("a full disk took a file: %v", err)
+	}
+	if !get(t, s, "kept") {
+		t.Error("a file went for one that was never there")
+	}
+	s.Sweep()
+	if get(t, s, "kept") {
+		t.Error("nothing makes room on a full disk")
 	}
 }
 
@@ -231,5 +256,48 @@ func TestUseIsRemembered(t *testing.T) {
 	s = open(t, dir, 100, nil)
 	if f := s.files[key("file").id()]; time.Since(f.used) > time.Hour {
 		t.Errorf("the last use is forgotten: %s", f.used)
+	}
+}
+
+// Slow work on the disk doesn't hold up whoever reads other files.
+func TestReadsDuringSlowDisk(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		slow := false
+		s := open(t, dir, 100, func(c *Config) {
+			c.Free = func() (int64, error) {
+				if slow {
+					time.Sleep(time.Hour)
+				}
+				return 1 << 30, nil
+			}
+		})
+		if err := put(s, "a", "file"); err != nil {
+			t.Fatal(err)
+		}
+		slow = true
+		done := make(chan error)
+		go func() { done <- put(s, "b", "other") }()
+		synctest.Wait()
+		start := time.Now()
+		if !get(t, s, "file") || time.Since(start) != 0 {
+			t.Errorf("reading took %s", time.Since(start))
+		}
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// Many tiny files count for what they take on the disk.
+func TestSmallFilesCount(t *testing.T) {
+	s := open(t, t.TempDir(), 100, func(c *Config) { c.PerFile = 40 })
+	for _, c := range []string{"1", "2", "3"} {
+		if err := put(s, "a", c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if u := s.Usage()["a"]; u.Files != 2 || u.Bytes != 82 {
+		t.Errorf("the pool has %+v", u)
 	}
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/qumine/cache/digest"
 	"github.com/qumine/cache/source"
 	"github.com/qumine/cache/store"
 	"github.com/qumine/cache/upstream"
@@ -56,6 +57,7 @@ type fixture struct {
 	*Cache
 	dir   string
 	calls atomic.Int32
+	free  *atomic.Int64 // of the disk
 }
 
 func newFixture(t *testing.T, dir, extra string, limits Limits, dial func(context.Context, string, string) (net.Conn, error), roots *x509.CertPool) *fixture {
@@ -65,14 +67,16 @@ func newFixture(t *testing.T, dir, extra string, limits Limits, dial func(contex
 	for name, p := range tab.Pools {
 		pools[name] = store.Pool{Size: int64(p.Size)}
 	}
-	s, err := store.Open(store.Config{Dir: dir, Pools: pools, Free: func() (int64, error) { return 1 << 30, nil }, Pool: func(k store.Key) (string, bool) {
+	free := new(atomic.Int64)
+	free.Store(1 << 30)
+	s, err := store.Open(store.Config{Dir: dir, Pools: pools, Free: func() (int64, error) { return free.Load(), nil }, Pool: func(k store.Key, _ int64) (string, bool) {
 		s := tab.Source(k.Source)
 		return s.Pool, !s.Off && !tab.Blocked(k.Digest)
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{dir: dir, Cache: New(Options{Table: tab, Store: s, Limits: limits, Upstream: upstream.New(upstream.Config{Dial: dial, RootCAs: roots})})}
+	return &fixture{dir: dir, free: free, Cache: New(Options{Table: tab, Store: s, Limits: limits, Upstream: upstream.New(upstream.Config{Dial: dial, RootCAs: roots})})}
 }
 
 func (f *fixture) ask(ctx context.Context, path, digest, client string, header ...string) *httptest.ResponseRecorder {
@@ -277,49 +281,131 @@ func TestDownloadOutlivesItsRequest(t *testing.T) {
 	})
 }
 
-// One client can't take the cache away from another, whatever it asks for.
+// One client can't take the cache away from another, whatever it asks for: the
+// other's downloads run while all of the first one's stand still.
 func TestFlood(t *testing.T) {
-	limits := Limits{Downloads: 2, Queue: 4, Requests: 20, ClientDownloads: 3, ClientRequests: 5, DownloadTime: time.Minute}
+	limits := DefaultLimits
 	bubble(t, limits, func(respond <-chan struct{}) http.HandlerFunc {
-		return func(w http.ResponseWriter, _ *http.Request) {
-			<-respond
+		return func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/a/slow") {
+				<-respond
+			}
 			_, _ = io.WriteString(w, "content")
 		}
 	}, func(t *testing.T, f *fixture, respond chan struct{}) {
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		codes := map[string]map[int]int{}
-		ask := func(client string, n int) {
-			for i := range n {
-				wg.Go(func() {
-					code := f.ask(t.Context(), fmt.Sprintf("/www.example.com/a/%s-%d", client, i), sum("content"), client).Code
-					mu.Lock()
-					defer mu.Unlock()
-					if codes[client] == nil {
-						codes[client] = map[int]int{}
-					}
-					codes[client][code]++
-				})
+		codes := make(chan int, 100)
+		for i := range 100 {
+			go func() {
+				codes <- f.ask(t.Context(), fmt.Sprintf("/www.example.com/a/slow-%d", i), sum("content"), "10.0.0.1").Code
+			}()
+		}
+		synctest.Wait()
+		if n := len(codes); n != 100-limits.ClientDownloads {
+			t.Errorf("%d of 100 requests were sent away at once", n)
+		}
+		for i := range 20 {
+			start := time.Now()
+			if w := f.ask(t.Context(), fmt.Sprintf("/www.example.com/a/fast-%d", i), sum("content"), "10.0.0.2"); w.Code != 200 || time.Since(start) != 0 {
+				t.Fatalf("another client gets %d after %s", w.Code, time.Since(start))
 			}
-			synctest.Wait()
-		}
-		ask("10.0.0.1", 100)
-		if codes["10.0.0.1"][503] != 97 {
-			t.Errorf("the flood got %v", codes["10.0.0.1"])
-		}
-		ask("10.0.0.2", 2)
-		if f.calls.Load() != 2 || len(f.fills.running) != 5 {
-			t.Errorf("%d downloads run, %d in all", f.calls.Load(), len(f.fills.running))
 		}
 		close(respond)
-		wg.Wait()
-		if codes["10.0.0.2"][200] != 2 || codes["10.0.0.1"][200] != 3 {
-			t.Errorf("got %v", codes)
+		synctest.Wait()
+		got := map[int]int{}
+		for range 100 {
+			got[<-codes]++
+		}
+		if got[200] != limits.ClientDownloads || got[503] != 100-limits.ClientDownloads {
+			t.Errorf("the flood got %v", got)
 		}
 		if f.gate.all != 0 || len(f.gate.clients) != 0 || len(f.fills.clients) != 0 || len(f.fills.running) != 0 {
 			t.Error("something is still counted")
 		}
 	})
+}
+
+// All clients together have a limit too.
+func TestQueue(t *testing.T) {
+	bubble(t, Limits{Downloads: 2, Queue: 3, DownloadTime: time.Minute}, func(respond <-chan struct{}) http.HandlerFunc {
+		return func(http.ResponseWriter, *http.Request) { <-respond }
+	}, func(t *testing.T, f *fixture, respond chan struct{}) {
+		codes := make(chan int, 9)
+		for i := range 9 {
+			go func() {
+				codes <- f.ask(t.Context(), fmt.Sprintf("/www.example.com/a/%d", i), sum("content"), fmt.Sprintf("10.0.0.%d", i)).Code
+			}()
+		}
+		synctest.Wait()
+		if len(codes) != 4 || f.calls.Load() != 2 {
+			t.Errorf("%d were sent away and %d downloads run", len(codes), f.calls.Load())
+		}
+		// Who waits too long is sent away as well.
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if len(codes) != 9 {
+			t.Errorf("%d answers after two minutes", len(codes))
+		}
+		close(respond)
+	})
+}
+
+func TestLimitsCheck(t *testing.T) {
+	if err := DefaultLimits.Check(); err != nil {
+		t.Error(err)
+	}
+	for _, change := range []func(*Limits){
+		func(l *Limits) { l.Downloads = -1 }, func(l *Limits) { l.ClientBytesPerDay = -1 },
+		func(l *Limits) { l.ClientDownloads = l.Downloads }, func(l *Limits) { l.ClientDownloads = 0 },
+	} {
+		l := DefaultLimits
+		change(&l)
+		if l.Check() == nil {
+			t.Errorf("%+v is accepted", l)
+		}
+	}
+}
+
+// A request that saw no file, and comes to download it only after another one
+// did, takes that.
+func TestLooksAgain(t *testing.T) {
+	f := serve(t, "", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "content") })
+	const file = "/www.example.com/a/x.jar"
+	if w := f.ask(t.Context(), file, sum("content"), "10.0.0.1"); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	s, address := f.table.Find(file)
+	d, err := digest.Parse(sum("content"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := f.fetch(t.Context(), s, store.Key{Source: s.Name, Address: address, Digest: d}, "10.0.0.2")
+	if err != nil || f.calls.Load() != 1 {
+		t.Fatalf("%v after %d downloads", err, f.calls.Load())
+	}
+	r.Close()
+}
+
+// Only whole files and parts are answers, never one without a file that a
+// client could take for one.
+func TestPartsAndConditions(t *testing.T) {
+	f := serve(t, "", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "content") })
+	const file = "/www.example.com/a/x.jar"
+	for _, tt := range []struct {
+		header []string
+		status int
+		body   string
+		reason string
+	}{
+		{[]string{"If-None-Match", `"` + sum("content") + `"`}, 200, "content", ""},
+		{[]string{"If-Match", `"other"`}, 200, "content", ""},
+		{[]string{"Range", "bytes=3-4"}, 206, "te", ""},
+		{[]string{"Range", "bytes=70-"}, 416, "", "range"},
+	} {
+		w := f.ask(t.Context(), file, sum("content"), "10.0.0.1", tt.header...)
+		if w.Code != tt.status || tt.body != "" && w.Body.String() != tt.body || w.Header().Get(ReasonHeader) != tt.reason {
+			t.Errorf("%v: %d %q %q", tt.header, w.Code, w.Body, w.Header().Get(ReasonHeader))
+		}
+	}
 }
 
 // What is downloaded for one client in a day is bounded, wrong files included.
@@ -332,7 +418,8 @@ func TestBytesPerDay(t *testing.T) {
 		get := func(client string, i int, digest string) int {
 			return f.ask(t.Context(), fmt.Sprintf("/www.example.com/a/%s-%d", client, i), digest, client).Code
 		}
-		if a, b, c := get("10.0.0.1", 1, sum("wrong")), get("10.0.0.1", 2, sum("wrong")), get("10.0.0.1", 3, sum("ten bytes.")); a != 502 || b != 503 || c != 503 {
+		// The second file fits exactly.
+		if a, b, c := get("10.0.0.1", 1, sum("wrong")), get("10.0.0.1", 2, sum("ten bytes.")), get("10.0.0.1", 3, sum("ten bytes.")); a != 502 || b != 200 || c != 503 {
 			t.Errorf("one client gets %d, %d, %d", a, b, c)
 		}
 		if a := get("10.0.0.2", 1, sum("ten bytes.")); a != 200 {
@@ -360,6 +447,7 @@ func TestNoRoom(t *testing.T) {
 			_, _ = io.WriteString(w, strings.Repeat("x", 60))
 		}
 	}, func(t *testing.T, f *fixture, respond chan struct{}) {
+		f.free.Store(100)
 		content := sum(strings.Repeat("x", 60))
 		done := make(chan int)
 		go func() { done <- f.ask(t.Context(), "/www.example.com/s/slow", content, "10.0.0.1").Code }()

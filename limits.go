@@ -20,7 +20,8 @@ type Limits struct {
 	// ClientDownloads and ClientRequests are the same for each client.
 	ClientDownloads, ClientRequests int
 	// BytesPerDay is how much is downloaded in a day (UTC), files that turned
-	// out wrong included, and ClientBytesPerDay how much of it for one client.
+	// out wrong included, and ClientBytesPerDay how much of it for one client. A
+	// restart begins a new count.
 	BytesPerDay, ClientBytesPerDay int64
 	// DownloadTime is how long one may take, its wait included.
 	DownloadTime time.Duration
@@ -28,11 +29,24 @@ type Limits struct {
 
 // DefaultLimits suit a few hundred servers.
 var DefaultLimits = Limits{
-	Downloads: 8, Queue: 128, Requests: 512, ClientDownloads: 8, ClientRequests: 32,
+	Downloads: 16, Queue: 128, Requests: 512, ClientDownloads: 4, ClientRequests: 32,
 	BytesPerDay: 500 << 30, ClientBytesPerDay: 50 << 30, DownloadTime: 15 * time.Minute,
 }
 
 var errBusy = errors.New("too much runs already")
+
+// Check reports limits that mean nothing, or leave everything to one client.
+func (l Limits) Check() error {
+	for _, n := range []int64{int64(l.Downloads), int64(l.Queue), int64(l.Requests), int64(l.ClientDownloads), int64(l.ClientRequests), l.BytesPerDay, l.ClientBytesPerDay, int64(l.DownloadTime)} {
+		if n < 0 {
+			return errors.New("a limit can't be negative")
+		}
+	}
+	if l.Downloads > 1 && (l.ClientDownloads == 0 || l.ClientDownloads >= l.Downloads) {
+		return errors.New("one client may take all downloads: allow it fewer than run at once")
+	}
+	return nil
+}
 
 const (
 	// How long the cache remembers that a site's file was wrong, or missing.
@@ -121,7 +135,7 @@ func (f *fills) join(key store.Key, client string, run func(ctx context.Context,
 		}
 		delete(f.wrong, key)
 	}
-	if f.limits.Downloads > 0 && len(f.running) >= f.limits.Downloads+f.limits.Queue || full(f.clients[client], f.limits.ClientDownloads) || f.overspent(client) {
+	if f.limits.Downloads > 0 && len(f.running) >= f.limits.Downloads+f.limits.Queue || full(f.clients[client], f.limits.ClientDownloads) || f.overspent(client, 1) {
 		return nil, errBusy
 	}
 	r := &fill{done: make(chan struct{})}
@@ -165,7 +179,7 @@ func (f *fills) run(client string, run func(ctx context.Context, spend func(int6
 		if _, ok := f.spentBy[client]; ok || len(f.spentBy) < maxClients {
 			f.spentBy[client] += n
 		}
-		if f.overspent(client) {
+		if f.overspent(client, 0) {
 			return errBusy
 		}
 		return nil
@@ -179,10 +193,11 @@ func (f *fills) newDay() {
 	}
 }
 
-func (f *fills) overspent(client string) bool {
+// overspent reports whether n bytes more are too many.
+func (f *fills) overspent(client string, n int64) bool {
 	f.newDay()
-	return f.limits.BytesPerDay > 0 && f.spent >= f.limits.BytesPerDay ||
-		f.limits.ClientBytesPerDay > 0 && f.spentBy[client] >= f.limits.ClientBytesPerDay
+	return f.limits.BytesPerDay > 0 && f.spent+n > f.limits.BytesPerDay ||
+		f.limits.ClientBytesPerDay > 0 && f.spentBy[client]+n > f.limits.ClientBytesPerDay
 }
 
 // remember keeps a failure that asking again wouldn't change, for exactly this

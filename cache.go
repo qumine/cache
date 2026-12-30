@@ -149,9 +149,17 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("ETag", `"`+d.String()+`"`)
 	h.Set("Vary", DigestHeader)
+	// A client that has the file already doesn't ask. Conditions would only add
+	// answers without a file.
+	for _, condition := range []string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If-Range"} {
+		r.Header.Del(condition)
+	}
 	h.Set(ResultHeader, strings.ToUpper(result))
 	counted := &countingWriter{ResponseWriter: w}
 	http.ServeContent(counted, r, "", time.Time{}, file)
+	if counted.status == http.StatusRequestedRangeNotSatisfiable {
+		result = "range"
+	}
 	c.metrics.served(s.Name, result, counted.n)
 }
 
@@ -223,7 +231,16 @@ func clientOf(r *http.Request) string {
 
 type countingWriter struct {
 	http.ResponseWriter
-	n int64
+	n      int64
+	status int
+}
+
+func (w *countingWriter) WriteHeader(status int) {
+	if w.status = status; status == http.StatusRequestedRangeNotSatisfiable {
+		w.Header().Set(ReasonHeader, "range")
+		w.Header().Del(ResultHeader)
+	}
+	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w *countingWriter) Write(p []byte) (int, error) {

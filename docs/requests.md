@@ -10,7 +10,7 @@ X-Expected-Digest: sha256:<64 lowercase hex digits>
 
 - **The path** is the host and the escaped path of the file's `https` address, exactly as the site has it. An address with a port, a query or a user name can't be asked for.
 - **`X-Expected-Digest`** is required: `sha1`, `sha256` or `sha512`, a colon and the checksum in lowercase hex. Each source accepts the algorithms its site publishes.
-- **`GET` and `HEAD`** work, also with `Range`. Send no credentials and no cookies.
+- **`GET` and `HEAD`** work, also with `Range`. Send no credentials and no cookies. Conditions such as `If-None-Match` are ignored: the answer is always the file.
 - **`Cache-Control: only-if-cached`** asks for a file only if it is there. Nothing is downloaded.
 
 ## Answers
@@ -18,6 +18,7 @@ X-Expected-Digest: sha256:<64 lowercase hex digits>
 | Status | `X-Cache-Reason` | Meaning | What a client should do |
 | --- | --- | --- | --- |
 | 200, 206 | | The file, or the part asked for. `X-Cache` says `HIT` or `MISS`. | Check the file itself too |
+| 416 | `range` | The file doesn't have the part asked for | Fix the client |
 | 400 | `digest`, `credentials` | The request isn't valid | Fix the client. Download from the site |
 | 404 | `not-a-source` | The cache doesn't have this site, or it is switched off | Download from the site |
 | 410 | `blocked` | The administrator blocked this file | **Stop.** Don't download it elsewhere |

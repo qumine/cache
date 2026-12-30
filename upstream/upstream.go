@@ -96,9 +96,9 @@ func NewWithTransport(t *http.Transport) *Client { return &Client{transport: t} 
 
 // Open asks for the file at address, which source.Table.Find returned with s. It
 // returns the file and its size, or -1 if the site doesn't say. Reading fails
-// with ErrTooLarge past the source's largest file, and when nothing comes for a
-// while.
-func (c *Client) Open(ctx context.Context, s *source.Source, address string) (io.ReadCloser, int64, error) {
+// with ErrTooLarge past the source's largest file, when nothing comes for a
+// while, and with the error of count, which hears of all bytes that were read.
+func (c *Client) Open(ctx context.Context, s *source.Source, address string, count func(int64) error) (io.ReadCloser, int64, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
@@ -139,7 +139,7 @@ func (c *Client) Open(ctx context.Context, s *source.Source, address string) (io
 	case resp.ContentLength > int64(s.MaxFile):
 		return fail(ErrTooLarge)
 	}
-	b := &body{r: resp.Body, left: int64(s.MaxFile), cancel: cancel}
+	b := &body{r: resp.Body, left: int64(s.MaxFile), count: count, cancel: cancel}
 	b.stall = time.AfterFunc(stallTime, func() { cancel(errStalled) })
 	b.cause = func() error { return context.Cause(ctx) }
 	return b, resp.ContentLength, nil
@@ -150,6 +150,7 @@ var errStalled = fmt.Errorf("the site sent nothing for %s", stallTime)
 type body struct {
 	r      io.ReadCloser
 	left   int64
+	count  func(int64) error
 	stall  *time.Timer
 	cancel context.CancelCauseFunc
 	cause  func() error
@@ -158,6 +159,11 @@ type body struct {
 func (b *body) Read(p []byte) (int, error) {
 	n, err := b.r.Read(p)
 	b.stall.Reset(stallTime)
+	if n > 0 {
+		if err := b.count(int64(n)); err != nil {
+			return 0, err
+		}
+	}
 	if b.left -= int64(n); b.left < 0 {
 		return 0, ErrTooLarge
 	}

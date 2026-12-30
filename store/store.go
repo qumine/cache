@@ -60,7 +60,7 @@ type Pool struct {
 // An Eviction is a file that went before anyone asked for it, or was too old.
 type Eviction struct {
 	Pool   string
-	Reason string // "room", "idle" or "damaged"
+	Reason string // "room", "idle", "damaged" or "replaced"
 	Unused time.Duration
 }
 
@@ -68,28 +68,39 @@ type Eviction struct {
 type Config struct {
 	Dir   string
 	Pools map[string]Pool
-	// KeepFree is how much of the disk stays free.
-	KeepFree int64
-	// Pool returns the pool of a file found at the start, or false for one
-	// that the rules no longer allow, which goes.
-	Pool    func(Key) (string, bool)
+	// KeepFree is how much of the disk stays free, and Drafts how much more is
+	// for downloads that run. The pools should leave both.
+	KeepFree, Drafts int64
+	// PerFile is what a file takes besides its bytes, so that many small ones
+	// can't take more of the disk than their pool.
+	PerFile int64
+	// Pool returns the pool of a file with this size found at the start, or
+	// false for one that the rules no longer allow, which goes.
+	Pool    func(k Key, size int64) (string, bool)
 	OnEvict func(Eviction)
 	// Free returns the free bytes of the disk. Nil asks the system.
 	Free func() (int64, error)
 }
 
-// A Store is the files of one directory, which no other process may use.
+// A Store is the files of one directory, which no other process may use: it
+// notices a file that was changed by its size or time only, until the next start.
 type Store struct {
 	cfg Config
 
-	mu    sync.Mutex
+	// disk is held while files come and go, which can be slow. Whoever only
+	// reads doesn't wait for it. It is taken before mu.
+	disk sync.Mutex
+	// reserved is what drafts may still write.
+	reserved int64
+
+	mu    sync.Mutex // never held during work on the disk
 	files map[string]*file
 	pools map[string]*pool
 }
 
 type pool struct {
 	Pool
-	used, reserved int64
+	used int64
 }
 
 type file struct {
@@ -103,7 +114,6 @@ type file struct {
 	// verified is the file as it was when its checksum was last found right.
 	verified os.FileInfo
 	check    sync.Mutex
-	gone     bool
 }
 
 // meta is what is kept beside each file. Its own time of change is the file's
@@ -135,7 +145,7 @@ func Open(cfg Config) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	var keep []string
+	keep := map[string]bool{}
 	for _, e := range entries {
 		id, ok := strings.CutSuffix(e.Name(), metaSuffix)
 		if !ok || !isID(id) {
@@ -148,26 +158,30 @@ func Open(cfg Config) (*Store, error) {
 		if f == nil {
 			continue
 		}
-		s.files[id], keep = f, append(keep, id, e.Name())
-		s.pools[f.pool].used += f.size
+		s.files[id], keep[id], keep[e.Name()] = f, true, true
+		s.pools[f.pool].used += s.cost(f.size)
 	}
 	for _, e := range entries {
 		// Only names of ours: a volume can have a lost+found of its own.
 		base := strings.TrimSuffix(strings.TrimSuffix(e.Name(), metaSuffix), partSuffix)
-		if isID(base) && !slices.Contains(keep, e.Name()) {
+		if isID(base) && !keep[e.Name()] {
 			if err := os.Remove(filepath.Join(cfg.Dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return nil, err
 			}
 		}
 	}
 	// A pool can be smaller than it was.
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.disk.Lock()
+	defer s.disk.Unlock()
 	for name := range s.pools {
 		s.shrink(name, 0)
+		s.clear(name)
 	}
 	return s, nil
 }
+
+// cost is what a file of that size counts in its pool.
+func (s *Store) cost(size int64) int64 { return size + s.cfg.PerFile }
 
 func isID(s string) bool {
 	raw, err := hex.DecodeString(s)
@@ -189,9 +203,12 @@ func (s *Store) load(id string) (*file, error) {
 		return nil, nil
 	}
 	k := Key{m.Source, m.Address, d}
-	name, ok := s.cfg.Pool(k)
 	st, err := os.Lstat(s.path(id))
-	if !ok || s.pools[name] == nil || k.id() != id || err != nil || !st.Mode().IsRegular() {
+	if err != nil || k.id() != id || !st.Mode().IsRegular() {
+		return nil, nil
+	}
+	name, ok := s.cfg.Pool(k, st.Size())
+	if !ok || s.pools[name] == nil {
 		return nil, nil
 	}
 	used, err := os.Stat(s.path(id) + metaSuffix)
@@ -231,9 +248,9 @@ func (s *Store) Get(k Key) (*Reader, error) {
 	r, err := s.open(f)
 	if err != nil {
 		release()
-		s.mu.Lock()
+		s.disk.Lock()
 		s.drop(f, "damaged")
-		s.mu.Unlock()
+		s.disk.Unlock()
 		return nil, errors.Join(ErrAbsent, err)
 	}
 	s.mu.Lock()
@@ -282,38 +299,56 @@ func (s *Store) open(f *file) (*os.File, error) {
 	return r, nil
 }
 
-// drop deletes the file. Whoever reads it now can go on.
+// drop deletes the file. Whoever reads it now can go on. The caller holds disk.
 func (s *Store) drop(f *file, reason string) {
-	if f.gone {
+	s.mu.Lock()
+	if s.files[f.id] != f {
+		s.mu.Unlock()
 		return
 	}
-	f.gone = true
 	delete(s.files, f.id)
-	s.pools[f.pool].used -= f.size
+	s.pools[f.pool].used -= s.cost(f.size)
+	unused := time.Since(f.used)
+	s.mu.Unlock()
 	// The file goes first: without it, its description is deleted at the start.
 	_ = os.Remove(s.path(f.id))
 	_ = os.Remove(s.path(f.id) + metaSuffix)
-	s.cfg.OnEvict(Eviction{Pool: f.pool, Reason: reason, Unused: time.Since(f.used)})
+	s.cfg.OnEvict(Eviction{Pool: f.pool, Reason: reason, Unused: unused})
 }
 
 // shrink deletes files of the pool, the one unused for longest first and none
-// that is being read, until size more bytes fit. It reports whether they do.
+// that is being read, until a file that counts size more fits. If that isn't
+// possible, none goes. The caller holds disk.
 func (s *Store) shrink(name string, size int64) bool {
+	s.mu.Lock()
 	p := s.pools[name]
-	over := func() bool { return p.used+p.reserved+size > p.Size }
-	if !over() {
+	over := p.used + size - p.Size
+	s.mu.Unlock()
+	if over <= 0 {
 		return true
 	}
+	var gone []*file
 	for _, f := range s.oldest(name) {
-		if !over() {
+		if over <= 0 {
 			break
 		}
+		gone = append(gone, f)
+		over -= s.cost(f.size)
+	}
+	if over > 0 {
+		return false
+	}
+	for _, f := range gone {
 		s.drop(f, "room")
 	}
-	return !over()
+	return true
 }
 
+// oldest returns the files of the pool that nobody reads, the one unused for
+// longest first.
 func (s *Store) oldest(name string) (idle []*file) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, f := range s.files {
 		if f.pool == name && f.readers == 0 {
 			idle = append(idle, f)
@@ -323,42 +358,52 @@ func (s *Store) oldest(name string) (idle []*file) {
 	return idle
 }
 
-// reserve makes room for size bytes, on the disk too.
+// reserve takes size bytes of the free disk for a draft. No file goes for it:
+// whoever asks for a file that doesn't exist must not push out one that does.
 func (s *Store) reserve(name string, size int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p := s.pools[name]
-	if p == nil || size > p.Size || !s.shrink(name, size) {
+	p, ok := s.cfg.Pools[name]
+	if !ok || s.cost(size) > p.Size {
 		return ErrNoRoom
 	}
-	for {
+	s.disk.Lock()
+	defer s.disk.Unlock()
+	free, err := s.cfg.Free()
+	if err != nil {
+		return err
+	}
+	// What is reserved and not written yet still counts as free. What is written
+	// counts twice until the draft ends, which only errs on the safe side.
+	if free-s.reserved-size < s.cfg.KeepFree {
+		return ErrNoRoom
+	}
+	s.reserved += size
+	return nil
+}
+
+// clear deletes files of the pool until there is room for the next downloads,
+// if the disk is fuller than the pools say. The caller holds disk.
+func (s *Store) clear(name string) {
+	enough := func() bool {
 		free, err := s.cfg.Free()
-		if err != nil {
-			return err
+		return err != nil || free >= s.cfg.KeepFree+s.cfg.Drafts
+	}
+	if enough() {
+		return
+	}
+	for _, f := range s.oldest(name) {
+		s.drop(f, "room")
+		if enough() {
+			return
 		}
-		// What is reserved and not written yet still counts as free. What is
-		// written counts twice until the draft ends, which only errs on the
-		// safe side.
-		for _, o := range s.pools {
-			free -= o.reserved
-		}
-		if free-size >= s.cfg.KeepFree {
-			p.reserved += size
-			return nil
-		}
-		files := s.oldest(name)
-		if len(files) == 0 {
-			return ErrNoRoom
-		}
-		s.drop(files[0], "room")
 	}
 }
 
 // Sweep deletes files that nobody used for longer than their pool allows.
 func (s *Store) Sweep() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for name, p := range s.pools {
+	s.disk.Lock()
+	defer s.disk.Unlock()
+	for name, p := range s.cfg.Pools {
+		s.clear(name)
 		if p.Idle == 0 {
 			continue
 		}
@@ -404,24 +449,24 @@ type Draft struct {
 	done     bool
 }
 
-// Create starts a file of at most size bytes, for which it makes room. Only one
-// draft of a key may exist at a time. End it with Commit or Abort.
+// Create starts a file of at most size bytes, if the disk has room for it. Only
+// one draft of a key may exist at a time. End it with Commit or Abort.
 func (s *Store) Create(k Key, pool string, size int64) (*Draft, error) {
 	if err := s.reserve(pool, size); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(s.path(k.id())+partSuffix, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		s.unreserve(pool, size)
+		s.unreserve(size)
 		return nil, err
 	}
 	return &Draft{s: s, key: k, pool: pool, reserved: size, f: f, h: k.Digest.New()}, nil
 }
 
-func (s *Store) unreserve(pool string, size int64) {
-	s.mu.Lock()
-	s.pools[pool].reserved -= size
-	s.mu.Unlock()
+func (s *Store) unreserve(size int64) {
+	s.disk.Lock()
+	s.reserved -= size
+	s.disk.Unlock()
 }
 
 func (d *Draft) Write(p []byte) (int, error) {
@@ -434,7 +479,8 @@ func (d *Draft) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Commit checks the file and lets others read it. Otherwise it is gone.
+// Commit checks the file, makes room for it in its pool and lets others read it.
+// Otherwise it is gone.
 func (d *Draft) Commit() error {
 	defer d.Abort()
 	if !d.key.Digest.Matches(d.h) {
@@ -454,10 +500,16 @@ func (d *Draft) Commit() error {
 	if err != nil {
 		return err
 	}
+	d.s.disk.Lock()
+	defer d.s.disk.Unlock()
 	d.s.mu.Lock()
-	defer d.s.mu.Unlock()
-	if old := d.s.files[id]; old != nil {
-		d.s.drop(old, "damaged")
+	old := d.s.files[id]
+	d.s.mu.Unlock()
+	if old != nil {
+		d.s.drop(old, "replaced")
+	}
+	if !d.s.shrink(d.pool, d.s.cost(d.size)) {
+		return ErrNoRoom
 	}
 	if err := os.WriteFile(d.s.path(id)+metaSuffix, raw, 0o600); err != nil {
 		return err
@@ -465,8 +517,11 @@ func (d *Draft) Commit() error {
 	if err := os.Rename(part, d.s.path(id)); err != nil {
 		return err
 	}
+	d.s.mu.Lock()
 	d.s.files[id] = &file{key: d.key, id: id, pool: d.pool, size: d.size, used: now, touched: now, verified: st}
-	d.s.pools[d.pool].used += d.size
+	d.s.pools[d.pool].used += d.s.cost(d.size)
+	d.s.mu.Unlock()
+	d.s.clear(d.pool)
 	return nil
 }
 
@@ -478,5 +533,5 @@ func (d *Draft) Abort() {
 	d.done = true
 	_ = d.f.Close()
 	_ = os.Remove(d.s.path(d.key.id()) + partSuffix)
-	d.s.unreserve(d.pool, d.reserved)
+	d.s.unreserve(d.reserved)
 }

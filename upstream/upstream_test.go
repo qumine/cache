@@ -37,7 +37,7 @@ func TestPublic(t *testing.T) {
 func TestDialsPublicAddressesOnly(t *testing.T) {
 	s := &source.Source{Name: "x", MaxFile: 10}
 	for _, address := range []string{"https://127.0.0.1/x", "https://localhost/x", "https://[::1]/x"} {
-		if _, _, err := New(Config{}).Open(t.Context(), s, address); !errors.Is(err, ErrRefused) {
+		if _, _, err := New(Config{}).Open(t.Context(), s, address, nothing); !errors.Is(err, ErrRefused) {
 			t.Errorf("%s: %v", address, err)
 		}
 	}
@@ -54,6 +54,8 @@ func site(t *testing.T, h http.HandlerFunc) *Client {
 		return new(net.Dialer).DialContext(ctx, network, srv.Listener.Addr().String())
 	}})
 }
+
+func nothing(int64) error { return nil }
 
 func files(t *testing.T) *source.Source {
 	t.Helper()
@@ -105,7 +107,7 @@ func TestOpen(t *testing.T) {
 		"ok": nil, "cdn": nil, "elsewhere": ErrRefused, "inside": ErrRefused, "plain": ErrRefused, "port": ErrRefused, "loop": ErrRefused,
 		"large": ErrTooLarge, "endless": ErrTooLarge, "packed": StatusError(200), "down": StatusError(502), "none": ErrNotFound,
 	} {
-		body, _, err := c.Open(t.Context(), files(t), "https://example.com/f/"+name)
+		body, _, err := c.Open(t.Context(), files(t), "https://example.com/f/"+name, nothing)
 		var got []byte
 		if err == nil {
 			got, err = io.ReadAll(body)
@@ -130,7 +132,7 @@ func TestStalledSite(t *testing.T) {
 		c := New(Config{})
 		c.transport = srv.Client().Transport.(*http.Transport)
 		start := time.Now()
-		body, _, err := c.Open(t.Context(), files(t), "https://example.com/f/x")
+		body, _, err := c.Open(t.Context(), files(t), "https://example.com/f/x", nothing)
 		if err != nil {
 			t.Fatal(err)
 		}

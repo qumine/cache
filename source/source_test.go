@@ -115,6 +115,7 @@ func TestLoadRefuses(t *testing.T) {
 	for name, config := range map[string]string{
 		"an unknown field":            "mirrors: []",
 		"an unknown source":           "enable: [nobody]",
+		"a second document":           "enable: [mojang]\n---\nnonsense: 1",
 		"a source twice":              source("urls: ['https://a.example/']") + "\n- {name: x}",
 		"http":                        source("urls: ['http://a.example/']"),
 		"no slash at the end":         source("urls: ['https://a.example/files']"),

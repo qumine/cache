@@ -9,14 +9,15 @@
 | `--dir` | `/cache` | Directory for the files, which nothing else uses |
 | `--config` | none | [Configuration](sources.md#configuration) that changes the built-in sources |
 | `--keep-free` | `1Gi` | How much of the disk stays free |
-| `--downloads`, `--queue` | `8`, `128` | Downloads that run at once, and that may wait |
+| `--download-room` | `3Gi` | How much more of the disk is for downloads that run |
+| `--downloads`, `--queue` | `16`, `128` | Downloads that run at once, and that may wait |
 | `--requests` | `512` | Requests answered at once, waiting ones included |
-| `--client-downloads`, `--client-requests` | `8`, `32` | The same for one client address |
+| `--client-downloads`, `--client-requests` | `4`, `32` | The same for one client address. It must be fewer downloads than run at once |
 | `--bytes-per-day`, `--client-bytes-per-day` | `500Gi`, `50Gi` | The most downloaded from sites in a day (UTC), and of that for one client address. Files that turn out wrong count too |
 | `--check` | | Check the configuration and exit |
 | `--version` | | Print the version and exit |
 
-`0` switches a limit off. Clients are told apart by the address of their connection. If yours all come from one address, for example through a NAT, raise the limits for clients.
+`0` switches a limit off. A restart begins a new count of the bytes in a day. Clients are told apart by the address of their connection. If yours all come from one address, for example through a NAT, raise the limits for clients.
 
 `QUMINE_LOG_LEVEL` is `debug`, `info`, `warn` or `error`, and `QUMINE_LOG_FORMAT` is `json` or `text`.
 
@@ -36,4 +37,4 @@
 
 See the comments in [values.yaml](../charts/cache/values.yaml). The Pods have the labels `app.kubernetes.io/name: qumine-cache` and `app.kubernetes.io/instance: <release>`, and the Service has the name of the release and port 8090. Network rules of clients can rely on that.
 
-Run one replica. The disk belongs to one process, and a second one would delete the first one's unfinished files.
+Run one replica. **The disk belongs to one process.** A second one would delete the first one's unfinished files. The cache checks each file when it is first used after a start, and when its size or time changed. It doesn't notice somebody who changes a file and hides that, so give no one else access. Clients check every file anyway.
