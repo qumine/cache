@@ -32,7 +32,8 @@ chart: build
 	@if $(HELM) template test $(CHART) --kube-version 1.34.99 >/dev/null 2>&1; then echo "chart accepted Kubernetes 1.34"; exit 1; fi
 	@set -e; for bad in metrics.port=8090 metrics.port=80 logging.level=loud clients.namespaceSelector=null \
 			clients.namespaceSelector.matchLabels=null 'clients.namespaceSelector.matchLabels.qumine\.io/download-cache=null' \
-			egress.dns.podSelector=null egress.dns.port=0 egress.dns.port=65536 'egress.deny={fd00::/8}' 'egress.deny={10.0.0.1}'; do \
+			egress.dns.podSelector=null egress.dns.port=0 egress.dns.port=65536 'egress.deny={fd00::/8}' 'egress.deny={10.0.0.1}' \
+			'egress.deny={999.1.2.3/96}' 'egress.deny={1.2.3.4/33}' 'egress.deny={2001:1234::/129}' 'egress.deny={2000:::/50}' 'egress.deny={2001::1::/64}'; do \
 		if $(TEMPLATE) --set "$$bad" >/dev/null 2>&1; then echo "chart accepted $$bad"; exit 1; fi; \
 	done
 	@# The program itself reads the configuration that the chart writes.
@@ -42,7 +43,7 @@ chart: build
 		bin/cache --check --config bin/config.yaml; \
 	done
 	@# More ranges never replace the built-in ones.
-	@$(TEMPLATE) --set 'egress.deny={203.0.113.0/24,2a00:1::/32}' | awk '/- 10.0.0.0\/8/ {a=1} /- 203.0.113.0\/24/ {b=1} /- 2a00:1::\/32/ {c=1} END {exit !(a && b && c)}'
+	@$(TEMPLATE) --set 'egress.deny={203.0.113.0/24,2a00:1::/32,2a00:1:2:3:4:5:6:7/128}' | awk '/- 10.0.0.0\/8/ {a=1} /- 203.0.113.0\/24/ {b=1} /- 2a00:1::\/32/ {c=1} END {exit !(a && b && c)}'
 	@$(TEMPLATE) --set metrics.port=0 | awk '/metrics/ && !/bind-address=0/ {print; bad=1} END {exit bad}'
 	$(MAKE) package-chart
 
