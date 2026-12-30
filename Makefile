@@ -36,9 +36,16 @@ chart: build
 			'egress.deny={2001:abc/64}' 'egress.deny={2001:1:2:3:4:5:6:7:8/64}' 'egress.deny={2001:1:2:3:4:5:6::7/64}' 'egress.deny={2001:g::/64}' 'egress.deny={2000::/3}' 'egress.deny={0.0.0.0/0}'; do \
 		if $(TEMPLATE) --set "$$bad" >/dev/null 2>&1; then echo "chart accepted $$bad"; exit 1; fi; \
 	done
-	@set -e; for bad in 'clients.namespaceSelector={"matchLabels":{}}' 'clients.namespaceSelector={"matchExpressions":[]}' 'egress.dns.podSelector={"matchLabels":{}}'; do \
+	@set -e; for bad in 'clients.namespaceSelector={"matchLabels":{}}' 'clients.namespaceSelector={"matchExpressions":[]}' 'egress.dns.podSelector={"matchLabels":{}}' \
+			'clients.podSelector={"matchLabel":{"a":"b"}}' 'clients.podSelector={"matchLabels":{}}' 'clients.podSelector=1' 'clients.namespaceSelector=false' \
+			'clients.namespaceSelector={"matchLabels":{"a":"b"},"matchExpression":[]}' 'clients.namespaceSelector={"matchLabels":["a"]}' \
+			'clients.namespaceSelector={"matchLabels":{"qumine.io/download-cache":null,"a":"b"}}' 'clients.podSelector={"matchLabels":{"a":true}}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"in","values":["b"]}]}' 'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In"}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"Exists","values":["b"]}]}' 'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In","value":["b"]}]}' \
+			'metrics.podLabels=1' 'metrics.podLabels={"a":null}' 'metrics.namespaceLabels=["a"]'; do \
 		if $(TEMPLATE) --set-json "$$bad" >/dev/null 2>&1; then echo "chart accepted $$bad"; exit 1; fi; \
 	done
+	@$(TEMPLATE) --set-json 'clients={"namespaceSelector":{"matchLabels":{"a":"b"},"matchExpressions":[{"key":"c","operator":"In","values":["d"]}]},"podSelector":{"matchExpressions":[{"key":"e","operator":"Exists"}]}}' >/dev/null
 	@# Without a selector the default applies, and an own one replaces it.
 	@$(TEMPLATE) --set clients.namespaceSelector=null | grep -q 'qumine.io/download-cache: enabled'
 	@$(TEMPLATE) --set-json 'clients.namespaceSelector={"matchLabels":{"own":"a"}}' --set-json 'egress.dns={"namespaceSelector":{"matchLabels":{"own":"b"}},"podSelector":{"matchLabels":{"own":"c"}}}' \

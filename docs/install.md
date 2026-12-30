@@ -28,7 +28,7 @@ The chart creates one Pod, a volume, a Service with the name of the release and 
 
 Give clients the address `http://downloads.qumine-cache.svc:8090`. They need a version that [supports the cache](requests.md) and a network rule that lets them reach it.
 
-**Check it.** Start a server with an empty volume, delete it and start it again. The [metrics](monitoring.md) must show a miss for each file, then a hit.
+**Check it. If a server can't reach the cache, it downloads directly and nothing fails.** Start two servers of the same kind and version, one after the other, each with an empty volume. In the [metrics](monitoring.md), the counters of a source that is on must go up both times, for the second server with hits. If they don't move, look at the network rules on both sides.
 
 ## Change the configuration
 
