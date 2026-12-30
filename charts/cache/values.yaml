@@ -21,7 +21,8 @@ storage:
   size: 20Gi
   storageClassName: ""
 
-# Who may ask the cache. Both selectors must match.
+# Who may ask the cache. Both selectors must match. Without a podSelector, every
+# Pod of these namespaces may.
 clients:
   namespaceSelector:
     matchLabels:
@@ -39,17 +40,9 @@ egress:
         k8s-app: kube-dns
     # The port the DNS Pods listen on.
     port: 53
-  # Ranges it never reaches. Add your cluster's if they aren't private ones.
-  deny:
-    - 0.0.0.0/8
-    - 10.0.0.0/8
-    - 100.64.0.0/10
-    - 127.0.0.0/8
-    - 169.254.0.0/16
-    - 172.16.0.0/12
-    - 192.168.0.0/16
-    - 224.0.0.0/4
-    - 240.0.0.0/4
+  # More ranges it never reaches, besides all private and local ones: those of
+  # your Pods, Services and nodes if they are public addresses.
+  deny: []
 
 # More arguments, such as --client-bytes-per-day=100Gi. See docs/reference.md.
 extraArgs: []

@@ -11,7 +11,7 @@ All names start with `qumine_cache_`. Labels hold only names of the configuratio
 | `fetched_bytes_total{source}` | Bytes downloaded from sites, also of files that weren't kept |
 | `fetches_total{source,result}` | Tries to download a file |
 | `mismatches_total{source,confirmed}` | Files that didn't match the expected checksum |
-| `evictions_total{pool,reason}` | Deleted files: `room`, `idle` or `damaged` |
+| `evictions_total{pool,reason}` | Deleted files: `room`, `idle`, `damaged` or `replaced` |
 | `evictions_recently_used_total{pool}` | Files deleted for room within three days of their last use |
 | `pool_used_bytes{pool}`, `pool_size_bytes{pool}`, `pool_files{pool}` | What a pool holds |
 

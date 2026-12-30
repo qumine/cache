@@ -26,7 +26,7 @@ helm upgrade --install downloads oci://ghcr.io/qumine/charts/qumine-cache \
 kubectl label namespace games qumine.io/download-cache=enabled
 ```
 
-The chart creates one Pod, a volume, a Service with the name of the release and a NetworkPolicy. Only Pods in namespaces with the label may ask the cache. It may only reach the cluster's DNS and public addresses on port 443. If your DNS Pods have other labels or listen on another port, set `egress.dns`.
+The chart creates one Pod, a volume, a Service with the name of the release and a NetworkPolicy. Only Pods in namespaces with the label may ask the cache. It may only reach the cluster's DNS and public addresses on port 443. If your DNS Pods have other labels or listen on another port, set `egress.dns`. If your Pods, Services or nodes have public addresses, add their ranges to `egress.deny`.
 
 ## 3. Let servers use it
 
