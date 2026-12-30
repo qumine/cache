@@ -93,3 +93,14 @@ jobs:
           version: v4.3.3
       - name: Build and test Helm packaging
         run: make chart
+      - name: Check the release configuration
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.6
+          args: check
+      - name: Test signed release tags with temporary SSH keys
+        run: bash hack/check-release-test.sh
+      - name: Test draft recovery and registry failures offline
+        run: |
+          python3 hack/release-draft-test.py
+          bash hack/release-registry-test.sh
