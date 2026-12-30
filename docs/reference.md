@@ -9,7 +9,7 @@
 | `--dir` | `/cache` | Directory for the files, which nothing else uses |
 | `--config` | none | [Configuration](sources.md#configuration) that changes the built-in sources |
 | `--keep-free` | `1Gi` | How much of the disk stays free |
-| `--download-room` | `3Gi` | How much more of the disk is for downloads that run |
+| `--download-room` | `3Gi` | How much more of the disk is for downloads that run, which never take more. It must hold the largest `maxFile` |
 | `--downloads`, `--queue` | `16`, `128` | Downloads that run at once, and that may wait |
 | `--requests` | `512` | Requests answered at once, waiting ones included |
 | `--client-downloads`, `--client-requests` | `4`, `32` | The same for one client address. It must be fewer downloads than run at once |

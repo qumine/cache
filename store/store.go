@@ -69,7 +69,7 @@ type Config struct {
 	Dir   string
 	Pools map[string]Pool
 	// KeepFree is how much of the disk stays free, and Drafts how much more is
-	// for downloads that run. The pools should leave both.
+	// for downloads that run, which never take more. The pools should leave both.
 	KeepFree, Drafts int64
 	// PerFile is what a file takes besides its bytes, so that many small ones
 	// can't take more of the disk than their pool.
@@ -299,63 +299,73 @@ func (s *Store) open(f *file) (*os.File, error) {
 	return r, nil
 }
 
-// drop deletes the file. Whoever reads it now can go on. The caller holds disk.
-func (s *Store) drop(f *file, reason string) {
-	s.mu.Lock()
-	if s.files[f.id] != f {
-		s.mu.Unlock()
-		return
-	}
-	delete(s.files, f.id)
-	s.pools[f.pool].used -= s.cost(f.size)
-	unused := time.Since(f.used)
-	s.mu.Unlock()
-	// The file goes first: without it, its description is deleted at the start.
-	_ = os.Remove(s.path(f.id))
-	_ = os.Remove(s.path(f.id) + metaSuffix)
-	s.cfg.OnEvict(Eviction{Pool: f.pool, Reason: reason, Unused: unused})
-}
-
-// shrink deletes files of the pool, the one unused for longest first and none
-// that is being read, until a file that counts size more fits. If that isn't
-// possible, none goes. The caller holds disk.
-func (s *Store) shrink(name string, size int64) bool {
-	s.mu.Lock()
-	p := s.pools[name]
-	over := p.used + size - p.Size
-	s.mu.Unlock()
-	if over <= 0 {
-		return true
-	}
-	var gone []*file
-	for _, f := range s.oldest(name) {
-		if over <= 0 {
-			break
-		}
-		gone = append(gone, f)
-		over -= s.cost(f.size)
-	}
-	if over > 0 {
-		return false
-	}
-	for _, f := range gone {
-		s.drop(f, "room")
-	}
-	return true
-}
-
-// oldest returns the files of the pool that nobody reads, the one unused for
-// longest first.
-func (s *Store) oldest(name string) (idle []*file) {
+// take removes those files of the pool from the index that pick returns. It
+// chooses among the ones that nobody reads, the one unused for longest first.
+// From then on nobody can open them, so that erase can delete them without mu.
+func (s *Store) take(name string, pick func(idle []*file) []*file) []*file {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var idle []*file
 	for _, f := range s.files {
 		if f.pool == name && f.readers == 0 {
 			idle = append(idle, f)
 		}
 	}
 	slices.SortFunc(idle, func(a, b *file) int { return cmp.Or(a.used.Compare(b.used), cmp.Compare(a.id, b.id)) })
-	return idle
+	taken := pick(idle)
+	for _, f := range taken {
+		s.forget(f)
+	}
+	return taken
+}
+
+// forget removes the file from the index. The caller holds mu.
+func (s *Store) forget(f *file) {
+	delete(s.files, f.id)
+	s.pools[f.pool].used -= s.cost(f.size)
+}
+
+// erase deletes files that were removed from the index. The caller holds disk.
+func (s *Store) erase(files []*file, reason string) {
+	for _, f := range files {
+		// The file goes first: without it, its description is deleted at the start.
+		_ = os.Remove(s.path(f.id))
+		_ = os.Remove(s.path(f.id) + metaSuffix)
+		s.cfg.OnEvict(Eviction{Pool: f.pool, Reason: reason, Unused: time.Since(f.used)})
+	}
+}
+
+// drop deletes the file, also while somebody reads it, who can go on.
+func (s *Store) drop(f *file, reason string) {
+	s.mu.Lock()
+	known := s.files[f.id] == f
+	if known {
+		s.forget(f)
+	}
+	s.mu.Unlock()
+	if known {
+		s.erase([]*file{f}, reason)
+	}
+}
+
+// shrink deletes files of the pool, the one unused for longest first and none
+// that is being read, until a file that counts size more fits. If that isn't
+// possible, none goes. The caller holds disk.
+func (s *Store) shrink(name string, size int64) bool {
+	fits := false
+	s.erase(s.take(name, func(idle []*file) []*file {
+		p := s.pools[name]
+		over := p.used + size - p.Size
+		n := 0
+		for ; over > 0 && n < len(idle); n++ {
+			over -= s.cost(idle[n].size)
+		}
+		if fits = over <= 0; !fits {
+			return nil
+		}
+		return idle[:n]
+	}), "room")
+	return fits
 }
 
 // reserve takes size bytes of the free disk for a draft. No file goes for it:
@@ -367,6 +377,9 @@ func (s *Store) reserve(name string, size int64) error {
 	}
 	s.disk.Lock()
 	defer s.disk.Unlock()
+	if s.cfg.Drafts > 0 && s.reserved+size > s.cfg.Drafts {
+		return ErrNoRoom
+	}
 	free, err := s.cfg.Free()
 	if err != nil {
 		return err
@@ -383,18 +396,18 @@ func (s *Store) reserve(name string, size int64) error {
 // clear deletes files of the pool until there is room for the next downloads,
 // if the disk is fuller than the pools say. The caller holds disk.
 func (s *Store) clear(name string) {
-	enough := func() bool {
+	for {
 		free, err := s.cfg.Free()
-		return err != nil || free >= s.cfg.KeepFree+s.cfg.Drafts
-	}
-	if enough() {
-		return
-	}
-	for _, f := range s.oldest(name) {
-		s.drop(f, "room")
-		if enough() {
+		// What drafts wrote comes back or is counted at their Commit. Until then it
+		// must not cost anyone a file.
+		if err != nil || free+s.reserved >= s.cfg.KeepFree+s.cfg.Drafts {
 			return
 		}
+		oldest := s.take(name, func(idle []*file) []*file { return idle[:min(1, len(idle))] })
+		if len(oldest) == 0 {
+			return
+		}
+		s.erase(oldest, "room")
 	}
 }
 
@@ -407,11 +420,13 @@ func (s *Store) Sweep() {
 		if p.Idle == 0 {
 			continue
 		}
-		for _, f := range s.oldest(name) {
-			if time.Since(f.used) > p.Idle {
-				s.drop(f, "idle")
+		s.erase(s.take(name, func(idle []*file) []*file {
+			n := 0
+			for n < len(idle) && time.Since(idle[n].used) > p.Idle {
+				n++
 			}
-		}
+			return idle[:n]
+		}), "idle")
 	}
 }
 
@@ -521,6 +536,8 @@ func (d *Draft) Commit() error {
 	d.s.files[id] = &file{key: d.key, id: id, pool: d.pool, size: d.size, used: now, touched: now, verified: st}
 	d.s.pools[d.pool].used += d.s.cost(d.size)
 	d.s.mu.Unlock()
+	d.s.reserved -= d.reserved
+	d.done = true
 	d.s.clear(d.pool)
 	return nil
 }

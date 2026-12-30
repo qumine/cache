@@ -70,6 +70,9 @@ func main() {
 	if err == nil {
 		err = o.limits.Check()
 	}
+	if err == nil {
+		err = o.fits(table)
+	}
 	if err != nil {
 		log.Error("invalid configuration", "err", err)
 		os.Exit(2)
@@ -91,6 +94,16 @@ func size(fs *flag.FlagSet, s *source.Size, name, usage string) {
 		*s, err = source.ParseSize(v)
 		return err
 	})
+}
+
+// fits reports a source whose largest file has no room to be downloaded.
+func (o options) fits(table *source.Table) error {
+	for _, s := range table.Sources {
+		if !s.Off && s.MaxFile > o.room {
+			return fmt.Errorf("source %q: maxFile is more than --download-room", s.Name)
+		}
+	}
+	return nil
 }
 
 func load(name string) (*source.Table, error) {

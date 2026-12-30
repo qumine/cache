@@ -2,9 +2,12 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -211,7 +214,7 @@ func TestRoom(t *testing.T) {
 func TestDiskIsFull(t *testing.T) {
 	free := int64(100)
 	s := open(t, t.TempDir(), 1000, func(c *Config) {
-		c.KeepFree, c.Drafts, c.Free = 50, 20, func() (int64, error) { return free, nil }
+		c.KeepFree, c.Drafts, c.Free = 50, 45, func() (int64, error) { return free, nil }
 	})
 	first, err := s.Create(key("first"), "a", 40)
 	if err != nil {
@@ -299,5 +302,101 @@ func TestSmallFilesCount(t *testing.T) {
 	}
 	if u := s.Usage()["a"]; u.Files != 2 || u.Bytes != 82 {
 		t.Errorf("the pool has %+v", u)
+	}
+}
+
+// A download that runs, or fails, costs no other file its place, whichever pool
+// it is in and whenever the disk is swept.
+func TestDraftsCostNoFile(t *testing.T) {
+	free := int64(100)
+	s := open(t, t.TempDir(), 1000, func(c *Config) {
+		c.KeepFree, c.Drafts, c.Free = 50, 40, func() (int64, error) { return free, nil }
+	})
+	if err := put(s, "a", "kept"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Create(key("draft"), "b", 40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(d, strings.Repeat("x", 40)); err != nil {
+		t.Fatal(err)
+	}
+	free -= 40
+	if _, err := s.Create(key("more"), "b", 1); !errors.Is(err, ErrNoRoom) {
+		t.Errorf("downloads take more than their room: %v", err)
+	}
+	s.Sweep()
+	if !get(t, s, "kept") {
+		t.Error("a sweep during a download took a file")
+	}
+	if err := d.Commit(); !errors.Is(err, ErrMismatch) {
+		t.Fatal(err)
+	}
+	free += 40
+	s.Sweep()
+	if !get(t, s, "kept") || s.reserved != 0 {
+		t.Errorf("a failed download took a file, or still has %d bytes", s.reserved)
+	}
+}
+
+// A file that somebody opens while others go stays.
+func TestReaderDuringEviction(t *testing.T) {
+	var s *Store
+	var reading *Reader
+	s = open(t, t.TempDir(), 12, func(c *Config) {
+		c.OnEvict = func(Eviction) {
+			if reading == nil {
+				reading, _ = s.Get(key("2222"))
+			}
+		}
+	})
+	for _, c := range []string{"1111", "2222", "3333"} {
+		if err := put(s, "a", c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := put(s, "a", "4444"); err != nil || reading == nil {
+		t.Fatal(err, reading)
+	}
+	if err := put(s, "a", "55555555"); !get(t, s, "2222") {
+		t.Errorf("a file went while it was read (%v)", err)
+	}
+	reading.Close()
+}
+
+// Many use the store at once. The race detector watches.
+func TestConcurrentUse(t *testing.T) {
+	s := open(t, t.TempDir(), 40, func(c *Config) { c.Pools = map[string]Pool{"a": {Size: 40, Idle: time.Nanosecond}, "b": {Size: 40}} })
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for j := range 40 {
+				content := strings.Repeat(string(rune('a'+(i+j)%12)), 9)
+				_ = put(s, []string{"a", "b"}[i%2], fmt.Sprintf("%d%s", i, content))
+				if r, err := s.Get(key(fmt.Sprintf("%d%s", i, content))); err == nil {
+					if got, err := io.ReadAll(r); err != nil || string(got) != fmt.Sprintf("%d%s", i, content) {
+						t.Errorf("read %q, %v", got, err)
+					}
+					r.Close()
+				}
+				if j%8 == 0 {
+					s.Sweep()
+				}
+				s.Usage()
+			}
+		})
+	}
+	wg.Wait()
+	var bytes int64
+	for _, u := range s.Usage() {
+		bytes += u.Bytes
+	}
+	var want int64
+	for _, f := range s.files {
+		want += f.size
+	}
+	if s.reserved != 0 || bytes != want {
+		t.Errorf("%d bytes are reserved, %d counted for %d", s.reserved, bytes, want)
 	}
 }
