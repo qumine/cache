@@ -42,6 +42,13 @@ chart: build
 			'clients.namespaceSelector={"matchLabels":{"qumine.io/download-cache":null,"a":"b"}}' 'clients.podSelector={"matchLabels":{"a":true}}' \
 			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"in","values":["b"]}]}' 'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In"}]}' \
 			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"Exists","values":["b"]}]}' 'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In","value":["b"]}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In","values":[true]}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In","values":[7]}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"NotIn","values":[null]}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In","values":[{}]}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In","values":"b"}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"Exists","values":"wrong"}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"DoesNotExist","values":{"b":1}}]}' \
 			'metrics.podLabels=1' 'metrics.podLabels={"a":null}' 'metrics.namespaceLabels=["a"]'; do \
 		if $(TEMPLATE) --set-json "$$bad" >/dev/null 2>&1; then echo "chart accepted $$bad"; exit 1; fi; \
 	done

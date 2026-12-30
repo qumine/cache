@@ -16,8 +16,13 @@
 {{- if not (and (kindIs "map" .) (kindIs "string" .key) .key (has .operator (list "In" "NotIn" "Exists" "DoesNotExist")) (not (omit . "key" "operator" "values"))) }}
 {{- fail (printf "%s.matchExpressions: each needs a key, an operator In, NotIn, Exists or DoesNotExist, and values for the first two" $what) }}
 {{- end }}
-{{- if ne (has .operator (list "In" "NotIn")) (and (kindIs "slice" .values) (not (empty .values))) }}
-{{- fail (printf "%s.matchExpressions: In and NotIn need values, the others have none" $what) }}
+{{- if has .operator (list "In" "NotIn") }}
+{{- if not (and .values (kindIs "slice" .values)) }}{{ fail (printf "%s.matchExpressions: %s needs a list of values" $what .operator) }}{{ end }}
+{{- range .values }}
+{{- if not (kindIs "string" .) }}{{ fail (printf "%s.matchExpressions: each value must be text. Quote true, false and numbers" $what) }}{{ end }}
+{{- end }}
+{{- else if not (or (kindIs "invalid" .values) (and (kindIs "slice" .values) (empty .values))) }}
+{{- fail (printf "%s.matchExpressions: %s has no values" $what .operator) }}
 {{- end }}
 {{- end }}
 {{- else }}{{ fail (printf "%s has no field %s: use matchLabels or matchExpressions" $what $key) }}
