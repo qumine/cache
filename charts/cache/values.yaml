@@ -1,0 +1,79 @@
+image:
+  repository: ghcr.io/qumine/cache
+  # Defaults to the chart's appVersion. For production, append the digest:
+  # 0.1.0@sha256:<digest>
+  tag: ""
+  pullPolicy: IfNotPresent
+# Existing Kubernetes registry Secrets in the release namespace, e.g. [{name: ghcr-pull}].
+imagePullSecrets: []
+
+# What the cache may keep, on top of its built-in sources. See docs/sources.md.
+# config:
+#   enable: [mojang]        # after you read the terms
+#   disable: [purpur]
+#   blocked: ["sha256:<64 hex digits>"]
+#   pools:
+#     software: {size: 14Gi}
+config: {}
+
+storage:
+  # Keep it larger than all pools together, by a few GiB for running downloads.
+  size: 20Gi
+  storageClassName: ""
+
+# Who may ask the cache. Both selectors must match.
+clients:
+  namespaceSelector:
+    matchLabels:
+      qumine.io/download-cache: enabled
+  podSelector: {}
+
+# Where the cache may connect to: cluster DNS, and HTTPS at public addresses.
+egress:
+  dns:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    podSelector:
+      matchLabels:
+        k8s-app: kube-dns
+    # The port the DNS Pods listen on.
+    port: 53
+  # Ranges it never reaches. Add your cluster's if they aren't private ones.
+  deny:
+    - 0.0.0.0/8
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 127.0.0.0/8
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 224.0.0.0/4
+    - 240.0.0.0/4
+
+# More arguments, such as --client-bytes-per-day=100Gi. See docs/reference.md.
+extraArgs: []
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+priorityClassName: ""
+nodeSelector: {}
+tolerations: []
+podAnnotations: {}
+
+# Private Pod port only. Set port to 0 to switch the metrics off.
+metrics:
+  port: 9090
+  # Both selectors must match for a collector to scrape the cache.
+  namespaceLabels:
+    kubernetes.io/metadata.name: monitoring
+  podLabels:
+    qumine.io/scrape: "true"
+
+logging:
+  format: json
+  level: info
