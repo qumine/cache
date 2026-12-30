@@ -12,10 +12,6 @@ The built-in [sources](sources.md) that need it are **off**: Mojang's Java serve
 # values.yaml
 storage:
   size: 20Gi
-clients:
-  namespaceSelector:
-    matchLabels:
-      qumine.io/download-cache: enabled
 # config:
 #   enable: [mojang]   # once you read the terms
 ```
@@ -26,7 +22,7 @@ helm upgrade --install downloads oci://ghcr.io/qumine/charts/qumine-cache \
 kubectl label namespace games qumine.io/download-cache=enabled
 ```
 
-The chart creates one Pod, a volume, a Service with the name of the release and a NetworkPolicy. Only Pods in namespaces with the label may ask the cache. It may only reach the cluster's DNS and public addresses on port 443. If your DNS Pods have other labels or listen on another port, set `egress.dns`. If your Pods, Services or nodes have public addresses, add their ranges to `egress.deny`.
+The chart creates one Pod, a volume, a Service with the name of the release and a NetworkPolicy. Only Pods in namespaces with the label may ask the cache. A selector of your own replaces that label. It may only reach the cluster's DNS and public addresses on port 443. If your DNS Pods have other labels or listen on another port, set `egress.dns`. If your Pods, Services or nodes have public addresses, add their ranges to `egress.deny`.
 
 ## 3. Let servers use it
 

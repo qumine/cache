@@ -23,8 +23,15 @@
 {{- if not (and (has .Values.logging.level (list "debug" "info" "warn" "error")) (has .Values.logging.format (list "json" "text"))) }}
 {{- fail "logging requires level debug, info, warn or error and format json or text" }}
 {{- end }}
+{{- /* These defaults are here and not in values.yaml: Helm would merge them into an
+       administrator's own selector, which then matched nobody. */}}
+{{- $clientNamespaces := .Values.clients.namespaceSelector | default (dict "matchLabels" (dict "qumine.io/download-cache" "enabled")) }}
+{{- $dnsNamespaces := .Values.egress.dns.namespaceSelector | default (dict "matchLabels" (dict "kubernetes.io/metadata.name" "kube-system")) }}
+{{- $dnsPods := .Values.egress.dns.podSelector | default (dict "matchLabels" (dict "k8s-app" "kube-dns")) }}
+{{- $scraperNamespaces := .Values.metrics.namespaceLabels | default (dict "kubernetes.io/metadata.name" "monitoring") }}
+{{- $scraperPods := .Values.metrics.podLabels | default (dict "qumine.io/scrape" "true") }}
 {{- /* A selector without a condition selects everything. */}}
-{{- range $what, $selector := dict "clients.namespaceSelector" .Values.clients.namespaceSelector "egress.dns.namespaceSelector" .Values.egress.dns.namespaceSelector "egress.dns.podSelector" .Values.egress.dns.podSelector }}
+{{- range $what, $selector := dict "clients.namespaceSelector" $clientNamespaces "egress.dns.namespaceSelector" $dnsNamespaces "egress.dns.podSelector" $dnsPods }}
 {{- if not (and (kindIs "map" $selector) (or $selector.matchLabels $selector.matchExpressions)) }}
 {{- fail (printf "%s needs a label or an expression: an empty selector selects everything" $what) }}
 {{- end }}
@@ -95,23 +102,23 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
   - from:
-    - namespaceSelector: {{ toYaml .Values.clients.namespaceSelector | nindent 8 }}
+    - namespaceSelector: {{ toYaml $clientNamespaces | nindent 8 }}
       podSelector: {{ toYaml .Values.clients.podSelector | nindent 8 }}
     ports:
     - {protocol: TCP, port: 8090}
   {{- if $metrics }}
   - from:
     - namespaceSelector:
-        matchLabels: {{ required "metrics.namespaceLabels must select collector namespaces" .Values.metrics.namespaceLabels | toYaml | nindent 10 }}
+        matchLabels: {{ $scraperNamespaces | toYaml | nindent 10 }}
       podSelector:
-        matchLabels: {{ required "metrics.podLabels must select collector pods" .Values.metrics.podLabels | toYaml | nindent 10 }}
+        matchLabels: {{ $scraperPods | toYaml | nindent 10 }}
     ports:
     - {protocol: TCP, port: {{ $metrics }}}
   {{- end }}
   egress:
   - to:
-    - namespaceSelector: {{ toYaml .Values.egress.dns.namespaceSelector | nindent 8 }}
-      podSelector: {{ toYaml .Values.egress.dns.podSelector | nindent 8 }}
+    - namespaceSelector: {{ toYaml $dnsNamespaces | nindent 8 }}
+      podSelector: {{ toYaml $dnsPods | nindent 8 }}
     ports:
     - {protocol: UDP, port: {{ int $dns }}}
     - {protocol: TCP, port: {{ int $dns }}}
