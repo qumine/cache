@@ -1,0 +1,91 @@
+name: Pull Request
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  # Dev Release and Release repeat these checks.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Require full commit pins for external actions
+        run: |
+          ! grep -rnE '^ *(- *)?uses:' .github/workflows | grep -vE 'uses: *(\./|[^ ]+@[a-f0-9]{40}( |$))'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', '.golangci.yml', '.github/workflows/pull-request.yml') }}
+          restore-keys: lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+      - name: Check workflow syntax and shell steps
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Lint Go and check module metadata
+        run: |
+          version=2.16.0
+          archive="golangci-lint-$version-linux-amd64"
+          (
+            cd "$RUNNER_TEMP"
+            curl -fsSLO --retry 3 "https://github.com/golangci/golangci-lint/releases/download/v$version/$archive.tar.gz"
+            echo "9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758  $archive.tar.gz" | sha256sum --check
+            tar xzf "$archive.tar.gz" "$archive/golangci-lint"
+          )
+          PATH="$RUNNER_TEMP/$archive:$PATH" make lint
+          go mod tidy -diff
+          go mod verify
+      - run: make vet
+
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *go
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: race-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: race-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+      - run: make test
+
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *go
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', '.github/workflows/pull-request.yml') }}
+          restore-keys: build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+      - run: make build

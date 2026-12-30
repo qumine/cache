@@ -1,0 +1,30 @@
+name: Bug report
+description: Report a file that isn't served, a wrong answer or a problem with the disk.
+labels:
+- bug
+title: '[Bug] '
+body:
+- type: markdown
+  attributes:
+    value: Report sensitive issues [privately](https://github.com/qumine/cache/blob/main/SECURITY.md). Keep private addresses out of issues.
+- type: textarea
+  id: environment
+  attributes:
+    label: Versions and setup
+    description: Version of the cache, your configuration, and the client with its version.
+  validations:
+    required: true
+- type: textarea
+  id: steps
+  attributes:
+    label: How to reproduce
+    description: The request with its X-Expected-Digest, or the steps that lead to it.
+  validations:
+    required: true
+- type: textarea
+  id: observed
+  attributes:
+    label: What happened, and what did you expect?
+    description: Include the status, X-Cache and X-Cache-Reason, and the few log lines around it.
+  validations:
+    required: true
