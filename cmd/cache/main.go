@@ -102,6 +102,9 @@ func (o options) fits(table *source.Table) error {
 		if !s.Off && s.MaxFile > o.room {
 			return fmt.Errorf("source %q: maxFile is more than --download-room", s.Name)
 		}
+		if !s.Off && s.MaxFile+perFile > table.Pools[s.Pool].Size {
+			return fmt.Errorf("source %q: a file of maxFile doesn't fit into its pool, as each file counts %d KiB more", s.Name, perFile>>10)
+		}
 	}
 	return nil
 }

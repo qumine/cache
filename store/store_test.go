@@ -400,3 +400,29 @@ func TestConcurrentUse(t *testing.T) {
 		t.Errorf("%d bytes are reserved, %d counted for %d", s.reserved, bytes, want)
 	}
 }
+
+// Somebody reads a file that turns out damaged for the next one. The race
+// detector watches.
+func TestDamagedWhileRead(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 20 {
+		s := open(t, dir, 1000, func(c *Config) { c.OnEvict = func(Eviction) {} })
+		content := fmt.Sprintf("%d content", i)
+		if err := put(s, "a", content); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for range 6 {
+			wg.Go(func() {
+				if r, err := s.Get(key(content)); err == nil {
+					r.Close()
+				}
+			})
+		}
+		wg.Go(func() { _ = os.Remove(filepath.Join(dir, key(content).id())) })
+		wg.Wait()
+		if get(t, s, content) {
+			t.Fatal("a file that is gone is still there")
+		}
+	}
+}

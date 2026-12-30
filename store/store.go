@@ -111,6 +111,8 @@ type file struct {
 	used    time.Time
 	touched time.Time
 	readers int
+	// unused is how long nobody used the file when it left the index.
+	unused time.Duration
 	// verified is the file as it was when its checksum was last found right.
 	verified os.FileInfo
 	check    sync.Mutex
@@ -323,6 +325,7 @@ func (s *Store) take(name string, pick func(idle []*file) []*file) []*file {
 func (s *Store) forget(f *file) {
 	delete(s.files, f.id)
 	s.pools[f.pool].used -= s.cost(f.size)
+	f.unused = time.Since(f.used)
 }
 
 // erase deletes files that were removed from the index. The caller holds disk.
@@ -331,7 +334,7 @@ func (s *Store) erase(files []*file, reason string) {
 		// The file goes first: without it, its description is deleted at the start.
 		_ = os.Remove(s.path(f.id))
 		_ = os.Remove(s.path(f.id) + metaSuffix)
-		s.cfg.OnEvict(Eviction{Pool: f.pool, Reason: reason, Unused: time.Since(f.used)})
+		s.cfg.OnEvict(Eviction{Pool: f.pool, Reason: reason, Unused: f.unused})
 	}
 }
 
@@ -352,7 +355,12 @@ func (s *Store) drop(f *file, reason string) {
 // that is being read, until a file that counts size more fits. If that isn't
 // possible, none goes. The caller holds disk.
 func (s *Store) shrink(name string, size int64) bool {
-	fits := false
+	s.mu.Lock()
+	fits := s.pools[name].used+size <= s.pools[name].Size
+	s.mu.Unlock()
+	if fits {
+		return true
+	}
 	s.erase(s.take(name, func(idle []*file) []*file {
 		p := s.pools[name]
 		over := p.used + size - p.Size
@@ -400,10 +408,17 @@ func (s *Store) clear(name string) {
 		free, err := s.cfg.Free()
 		// What drafts wrote comes back or is counted at their Commit. Until then it
 		// must not cost anyone a file.
-		if err != nil || free+s.reserved >= s.cfg.KeepFree+s.cfg.Drafts {
+		missing := s.cfg.KeepFree + s.cfg.Drafts - free - s.reserved
+		if err != nil || missing <= 0 {
 			return
 		}
-		oldest := s.take(name, func(idle []*file) []*file { return idle[:min(1, len(idle))] })
+		oldest := s.take(name, func(idle []*file) []*file {
+			n := 0
+			for ; missing > 0 && n < len(idle); n++ {
+				missing -= s.cost(idle[n].size)
+			}
+			return idle[:n]
+		})
 		if len(oldest) == 0 {
 			return
 		}
