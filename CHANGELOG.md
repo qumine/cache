@@ -4,6 +4,8 @@ Changes are grouped by release, newest first. Upgrade notes call out steps for e
 
 ## Unreleased
 
+## 0.1.0 · 2026-12-30
+
 ### Added
 
 - The first version. It succeeds the runtime mirror of [QuMine Server](https://github.com/qumine/server), which only knew the files of its own release.
