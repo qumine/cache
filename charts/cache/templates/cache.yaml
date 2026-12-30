@@ -1,3 +1,45 @@
+{{- /* Kubernetes ignores what it doesn't know in a selector, which then selects more
+       than its author meant. So nothing unknown, empty or of a wrong type passes.
+       Arguments: the value's name, and the selector, which may be left out. */}}
+{{- define "qumine-cache.checkSelector" -}}
+{{- $what := index . 0 }}
+{{- $selector := index . 1 }}
+{{- if not (kindIs "invalid" $selector) }}
+{{- if not (kindIs "map" $selector) }}{{ fail (printf "%s must have matchLabels or matchExpressions" $what) }}{{ end }}
+{{- range $key, $value := $selector }}
+{{- if eq $key "matchLabels" }}
+{{- if not $value }}{{ fail (printf "%s.matchLabels is empty and would select everything" $what) }}{{ end }}
+{{- include "qumine-cache.checkLabels" (list (printf "%s.matchLabels" $what) $value) }}
+{{- else if eq $key "matchExpressions" }}
+{{- if not (and $value (kindIs "slice" $value)) }}{{ fail (printf "%s.matchExpressions must be a list with an expression" $what) }}{{ end }}
+{{- range $value }}
+{{- if not (and (kindIs "map" .) (kindIs "string" .key) .key (has .operator (list "In" "NotIn" "Exists" "DoesNotExist")) (not (omit . "key" "operator" "values"))) }}
+{{- fail (printf "%s.matchExpressions: each needs a key, an operator In, NotIn, Exists or DoesNotExist, and values for the first two" $what) }}
+{{- end }}
+{{- if has .operator (list "In" "NotIn") }}
+{{- if not (and .values (kindIs "slice" .values)) }}{{ fail (printf "%s.matchExpressions: %s needs a list of values" $what .operator) }}{{ end }}
+{{- range .values }}
+{{- if not (kindIs "string" .) }}{{ fail (printf "%s.matchExpressions: each value must be text. Quote true, false and numbers" $what) }}{{ end }}
+{{- end }}
+{{- else if not (or (kindIs "invalid" .values) (and (kindIs "slice" .values) (empty .values))) }}
+{{- fail (printf "%s.matchExpressions: %s has no values" $what .operator) }}
+{{- end }}
+{{- end }}
+{{- else }}{{ fail (printf "%s has no field %s: use matchLabels or matchExpressions" $what $key) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+{{- define "qumine-cache.checkLabels" -}}
+{{- $what := index . 0 }}
+{{- $labels := index . 1 }}
+{{- if not (kindIs "invalid" $labels) }}
+{{- if not (kindIs "map" $labels) }}{{ fail (printf "%s must be labels with their values" $what) }}{{ end }}
+{{- range $key, $value := $labels }}
+{{- if not (kindIs "string" $value) }}{{ fail (printf "%s: the value of %s must be text. Leave the label out if you don't want it, and quote true, false and numbers" $what $key) }}{{ end }}
+{{- end }}
+{{- end }}
+{{- end -}}
 {{- /* Not empty for an IPv6 range in 2000::/3: eight groups, or fewer with one "::". */}}
 {{- define "qumine-cache.isGlobalIPv6Range" -}}
 {{- $parts := splitList "/" (lower .) }}
@@ -23,12 +65,20 @@
 {{- if not (and (has .Values.logging.level (list "debug" "info" "warn" "error")) (has .Values.logging.format (list "json" "text"))) }}
 {{- fail "logging requires level debug, info, warn or error and format json or text" }}
 {{- end }}
-{{- /* A selector without a condition selects everything. */}}
-{{- range $what, $selector := dict "clients.namespaceSelector" .Values.clients.namespaceSelector "egress.dns.namespaceSelector" .Values.egress.dns.namespaceSelector "egress.dns.podSelector" .Values.egress.dns.podSelector }}
-{{- if not (and (kindIs "map" $selector) (or $selector.matchLabels $selector.matchExpressions)) }}
-{{- fail (printf "%s needs a label or an expression: an empty selector selects everything" $what) }}
-{{- end }}
-{{- end }}
+{{- /* These defaults are here and not in values.yaml: Helm would merge them into an
+       administrator's own selector, which then matched nobody. */}}
+{{- $clientPods := .Values.clients.podSelector }}
+{{- include "qumine-cache.checkSelector" (list "clients.podSelector" $clientPods) }}
+{{- include "qumine-cache.checkSelector" (list "clients.namespaceSelector" .Values.clients.namespaceSelector) }}
+{{- include "qumine-cache.checkSelector" (list "egress.dns.namespaceSelector" .Values.egress.dns.namespaceSelector) }}
+{{- include "qumine-cache.checkSelector" (list "egress.dns.podSelector" .Values.egress.dns.podSelector) }}
+{{- include "qumine-cache.checkLabels" (list "metrics.namespaceLabels" .Values.metrics.namespaceLabels) }}
+{{- include "qumine-cache.checkLabels" (list "metrics.podLabels" .Values.metrics.podLabels) }}
+{{- $clientNamespaces := .Values.clients.namespaceSelector | default (dict "matchLabels" (dict "qumine.io/download-cache" "enabled")) }}
+{{- $dnsNamespaces := .Values.egress.dns.namespaceSelector | default (dict "matchLabels" (dict "kubernetes.io/metadata.name" "kube-system")) }}
+{{- $dnsPods := .Values.egress.dns.podSelector | default (dict "matchLabels" (dict "k8s-app" "kube-dns")) }}
+{{- $scraperNamespaces := .Values.metrics.namespaceLabels | default (dict "kubernetes.io/metadata.name" "monitoring") }}
+{{- $scraperPods := .Values.metrics.podLabels | default (dict "qumine.io/scrape" "true") }}
 {{- $dns := .Values.egress.dns.port }}
 {{- if or (not (regexMatch "^[1-9][0-9]{0,4}$" (toString $dns))) (gt (int $dns) 65535) }}
 {{- fail "egress.dns.port must be a port from 1 to 65535" }}
@@ -95,23 +145,23 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
   - from:
-    - namespaceSelector: {{ toYaml .Values.clients.namespaceSelector | nindent 8 }}
-      podSelector: {{ toYaml .Values.clients.podSelector | nindent 8 }}
+    - namespaceSelector: {{ toYaml $clientNamespaces | nindent 8 }}
+      podSelector: {{ $clientPods | default dict | toYaml | nindent 8 }}
     ports:
     - {protocol: TCP, port: 8090}
   {{- if $metrics }}
   - from:
     - namespaceSelector:
-        matchLabels: {{ required "metrics.namespaceLabels must select collector namespaces" .Values.metrics.namespaceLabels | toYaml | nindent 10 }}
+        matchLabels: {{ $scraperNamespaces | toYaml | nindent 10 }}
       podSelector:
-        matchLabels: {{ required "metrics.podLabels must select collector pods" .Values.metrics.podLabels | toYaml | nindent 10 }}
+        matchLabels: {{ $scraperPods | toYaml | nindent 10 }}
     ports:
     - {protocol: TCP, port: {{ $metrics }}}
   {{- end }}
   egress:
   - to:
-    - namespaceSelector: {{ toYaml .Values.egress.dns.namespaceSelector | nindent 8 }}
-      podSelector: {{ toYaml .Values.egress.dns.podSelector | nindent 8 }}
+    - namespaceSelector: {{ toYaml $dnsNamespaces | nindent 8 }}
+      podSelector: {{ toYaml $dnsPods | nindent 8 }}
     ports:
     - {protocol: UDP, port: {{ int $dns }}}
     - {protocol: TCP, port: {{ int $dns }}}

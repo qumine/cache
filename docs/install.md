@@ -12,10 +12,6 @@ The built-in [sources](sources.md) that need it are **off**: Mojang's Java serve
 # values.yaml
 storage:
   size: 20Gi
-clients:
-  namespaceSelector:
-    matchLabels:
-      qumine.io/download-cache: enabled
 # config:
 #   enable: [mojang]   # once you read the terms
 ```
@@ -26,13 +22,13 @@ helm upgrade --install downloads oci://ghcr.io/qumine/charts/qumine-cache \
 kubectl label namespace games qumine.io/download-cache=enabled
 ```
 
-The chart creates one Pod, a volume, a Service with the name of the release and a NetworkPolicy. Only Pods in namespaces with the label may ask the cache. It may only reach the cluster's DNS and public addresses on port 443. If your DNS Pods have other labels or listen on another port, set `egress.dns`. If your Pods, Services or nodes have public addresses, add their ranges to `egress.deny`.
+The chart creates one Pod, a volume, a Service with the name of the release and a NetworkPolicy. Only Pods in namespaces with the label may ask the cache. A selector of your own replaces that label. It may only reach the cluster's DNS and public addresses on port 443. If your DNS Pods have other labels or listen on another port, set `egress.dns`. If your Pods, Services or nodes have public addresses, add their ranges to `egress.deny`.
 
 ## 3. Let servers use it
 
 Give clients the address `http://downloads.qumine-cache.svc:8090`. They need a version that [supports the cache](requests.md) and a network rule that lets them reach it.
 
-**Check it.** Start a server with an empty volume, delete it and start it again. The [metrics](monitoring.md) must show a miss for each file, then a hit.
+**Check it. If a server can't reach the cache, it downloads directly and nothing fails.** Start two servers of the same kind and version, one after the other, each with an empty volume. In the [metrics](monitoring.md), the counters of a source that is on must go up both times, for the second server with hits. If they don't move, look at the network rules on both sides.
 
 ## Change the configuration
 

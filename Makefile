@@ -30,13 +30,34 @@ TEMPLATE = $(HELM) template test $(CHART) --kube-version 1.35.0
 chart: build
 	$(HELM) lint --strict $(CHART)
 	@if $(HELM) template test $(CHART) --kube-version 1.34.99 >/dev/null 2>&1; then echo "chart accepted Kubernetes 1.34"; exit 1; fi
-	@set -e; for bad in metrics.port=8090 metrics.port=80 logging.level=loud clients.namespaceSelector=null \
-			clients.namespaceSelector.matchLabels=null 'clients.namespaceSelector.matchLabels.qumine\.io/download-cache=null' \
-			egress.dns.podSelector=null egress.dns.port=0 egress.dns.port=65536 'egress.deny={fd00::/8}' 'egress.deny={10.0.0.1}' \
+	@set -e; for bad in metrics.port=8090 metrics.port=80 logging.level=loud \
+			clients.namespaceSelector.matchLabels= clients.namespaceSelector.other=x egress.dns.podSelector.matchLabels= egress.dns.port=0 egress.dns.port=65536 'egress.deny={fd00::/8}' 'egress.deny={10.0.0.1}' \
 			'egress.deny={999.1.2.3/96}' 'egress.deny={1.2.3.4/33}' 'egress.deny={2001:1234::/129}' 'egress.deny={2000:::/50}' 'egress.deny={2001::1::/64}' \
 			'egress.deny={2001:abc/64}' 'egress.deny={2001:1:2:3:4:5:6:7:8/64}' 'egress.deny={2001:1:2:3:4:5:6::7/64}' 'egress.deny={2001:g::/64}' 'egress.deny={2000::/3}' 'egress.deny={0.0.0.0/0}'; do \
 		if $(TEMPLATE) --set "$$bad" >/dev/null 2>&1; then echo "chart accepted $$bad"; exit 1; fi; \
 	done
+	@set -e; for bad in 'clients.namespaceSelector={"matchLabels":{}}' 'clients.namespaceSelector={"matchExpressions":[]}' 'egress.dns.podSelector={"matchLabels":{}}' \
+			'clients.podSelector={"matchLabel":{"a":"b"}}' 'clients.podSelector={"matchLabels":{}}' 'clients.podSelector=1' 'clients.namespaceSelector=false' \
+			'clients.namespaceSelector={"matchLabels":{"a":"b"},"matchExpression":[]}' 'clients.namespaceSelector={"matchLabels":["a"]}' \
+			'clients.namespaceSelector={"matchLabels":{"qumine.io/download-cache":null,"a":"b"}}' 'clients.podSelector={"matchLabels":{"a":true}}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"in","values":["b"]}]}' 'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In"}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"Exists","values":["b"]}]}' 'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In","value":["b"]}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In","values":[true]}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In","values":[7]}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"NotIn","values":[null]}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In","values":[{}]}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"In","values":"b"}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"Exists","values":"wrong"}]}' \
+			'clients.podSelector={"matchExpressions":[{"key":"a","operator":"DoesNotExist","values":{"b":1}}]}' \
+			'metrics.podLabels=1' 'metrics.podLabels={"a":null}' 'metrics.namespaceLabels=["a"]'; do \
+		if $(TEMPLATE) --set-json "$$bad" >/dev/null 2>&1; then echo "chart accepted $$bad"; exit 1; fi; \
+	done
+	@$(TEMPLATE) --set-json 'clients={"namespaceSelector":{"matchLabels":{"a":"b"},"matchExpressions":[{"key":"c","operator":"In","values":["d"]}]},"podSelector":{"matchExpressions":[{"key":"e","operator":"Exists"}]}}' >/dev/null
+	@# Without a selector the default applies, and an own one replaces it.
+	@$(TEMPLATE) --set clients.namespaceSelector=null | grep -q 'qumine.io/download-cache: enabled'
+	@$(TEMPLATE) --set-json 'clients.namespaceSelector={"matchLabels":{"own":"a"}}' --set-json 'egress.dns={"namespaceSelector":{"matchLabels":{"own":"b"}},"podSelector":{"matchLabels":{"own":"c"}}}' \
+		--set-json 'metrics={"namespaceLabels":{"own":"d"},"podLabels":{"own":"e"}}' | \
+		awk '/own: [a-e]$$/ {n++} /download-cache: enabled|kube-system|kube-dns|name: monitoring|qumine.io\/scrape/ {print "default beside an own selector: " $$0; bad=1} END {exit bad || n != 5}'
 	@# The program itself reads the configuration that the chart writes.
 	@set -e; mkdir -p bin; for set in config=null 'config.enable={mojang},config.pools.software.size=30Gi,config.pools.software.idle=30d'; do \
 		$(TEMPLATE) --set "$$set" --show-only templates/cache.yaml | \

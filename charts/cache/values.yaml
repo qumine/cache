@@ -24,20 +24,16 @@ storage:
 # Who may ask the cache. Both selectors must match. Without a podSelector, every
 # Pod of these namespaces may.
 clients:
-  namespaceSelector:
-    matchLabels:
-      qumine.io/download-cache: enabled
+  # Empty for namespaces with the label qumine.io/download-cache: enabled.
+  namespaceSelector: {}
   podSelector: {}
 
 # Where the cache may connect to: cluster DNS, and HTTPS at public addresses.
 egress:
   dns:
-    namespaceSelector:
-      matchLabels:
-        kubernetes.io/metadata.name: kube-system
-    podSelector:
-      matchLabels:
-        k8s-app: kube-dns
+    # Empty for the namespace kube-system, and Pods with k8s-app: kube-dns.
+    namespaceSelector: {}
+    podSelector: {}
     # The port the DNS Pods listen on.
     port: 53
   # More ranges it never reaches, besides all private and local ones: those of
@@ -62,10 +58,9 @@ podAnnotations: {}
 metrics:
   port: 9090
   # Both selectors must match for a collector to scrape the cache.
-  namespaceLabels:
-    kubernetes.io/metadata.name: monitoring
-  podLabels:
-    qumine.io/scrape: "true"
+  # Empty for the namespace monitoring, and Pods with qumine.io/scrape: "true".
+  namespaceLabels: {}
+  podLabels: {}
 
 logging:
   format: json
