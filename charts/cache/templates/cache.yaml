@@ -1,3 +1,21 @@
+{{- /* Not empty for an IPv6 range in 2000::/3: eight groups, or fewer with one "::". */}}
+{{- define "qumine-cache.isGlobalIPv6Range" -}}
+{{- $parts := splitList "/" (lower .) }}
+{{- if and (eq (len $parts) 2) (regexMatch "^([4-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$" (last $parts)) (regexMatch "^[23][0-9a-f]{3}:" (first $parts)) }}
+{{- $halves := splitList "::" (first $parts) }}
+{{- $groups := 0 }}
+{{- $valid := le (len $halves) 2 }}
+{{- range $half := $halves }}
+{{- if $half }}
+{{- range $group := splitList ":" $half }}
+{{- $groups = add1 $groups }}
+{{- if not (regexMatch "^[0-9a-f]{1,4}$" $group) }}{{ $valid = false }}{{ end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and $valid (or (and (eq (len $halves) 1) (eq (int $groups) 8)) (and (eq (len $halves) 2) (lt (int $groups) 8))) }}yes{{ end }}
+{{- end }}
+{{- end -}}
 {{- $metrics := int .Values.metrics.port }}
 {{- if or (not (regexMatch "^(0|[1-9][0-9]{0,4})$" (toString .Values.metrics.port))) (gt $metrics 65535) (and (ne $metrics 0) (lt $metrics 1024)) (eq $metrics 8090) }}
 {{- fail "metrics.port must be 0 or a free port from 1024 to 65535" }}
@@ -17,11 +35,10 @@
 {{- end }}
 {{- $deny4 := list "0.0.0.0/8" "10.0.0.0/8" "100.64.0.0/10" "127.0.0.0/8" "169.254.0.0/16" "172.16.0.0/12" "192.168.0.0/16" "224.0.0.0/4" "240.0.0.0/4" }}
 {{- $deny6 := list "2001:db8::/32" }}
-{{- $v4 := "^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/(3[0-2]|[12]?[0-9])$" }}
-{{- $v6 := "^[23][0-9a-f]{3}(:[0-9a-f]{1,4}){0,6}(::|(:[0-9a-f]{1,4}){1,7})/([3-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$" }}
+{{- $v4 := "^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/(3[0-2]|[12][0-9]|[1-9])$" }}
 {{- range .Values.egress.deny }}
 {{- if regexMatch $v4 (toString .) }}{{ $deny4 = append $deny4 . }}
-{{- else if regexMatch $v6 (toString .) }}{{ $deny6 = append $deny6 . }}
+{{- else if include "qumine-cache.isGlobalIPv6Range" (toString .) }}{{ $deny6 = append $deny6 . }}
 {{- else }}{{ fail (printf "egress.deny: %v isn't an IPv4 range such as 203.0.113.0/24, or an IPv6 range of 2000::/3 such as 2001:db8:1::/48. All other addresses are out of reach already" .) }}
 {{- end }}
 {{- end }}
